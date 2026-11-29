@@ -8,6 +8,7 @@ import { exportReport, fetchAllReportRows, type ReportExportFormat } from '../..
 import { LayoutGrid } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", monospace';
 const today = new Intl.DateTimeFormat('en-CA', {
@@ -28,6 +29,7 @@ const THEMES = {
 const ConsumptionTable: React.FC = () => {
     const { theme } = useTheme();
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const C = THEMES[theme];
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
@@ -89,7 +91,7 @@ const ConsumptionTable: React.FC = () => {
             exportReport(exportRows, `consumption_${today}`, 'Consumption', format);
         } catch (err) {
             console.error(err);
-            alert(t('การส่งออกข้อมูลล้มเหลว', 'Export failed'));
+            notify(t('การส่งออกข้อมูลล้มเหลว', 'Export failed'));
         } finally { setExporting(false); }
     };
 

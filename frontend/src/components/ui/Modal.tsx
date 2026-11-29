@@ -2,6 +2,8 @@ import React, { useEffect, useRef } from 'react';
 import { useTheme } from '../../contexts/ThemeContext';
 
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", monospace';
+let openModalCount = 0;
+let previousBodyOverflow = '';
 
 interface ModalProps {
     isOpen: boolean;
@@ -34,11 +36,16 @@ const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, footer,
         const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
         if (isOpen) {
             document.addEventListener('keydown', handleEsc);
+            if (openModalCount === 0) previousBodyOverflow = document.body.style.overflow;
+            openModalCount += 1;
             document.body.style.overflow = 'hidden';
         }
         return () => {
             document.removeEventListener('keydown', handleEsc);
-            document.body.style.overflow = '';
+            if (isOpen) {
+                openModalCount -= 1;
+                if (openModalCount === 0) document.body.style.overflow = previousBodyOverflow;
+            }
         };
     }, [isOpen, onClose]);
 
@@ -52,7 +59,7 @@ const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, footer,
             background: activeTheme === 'light' ? 'rgba(35, 38, 30, 0.5)' : 'rgba(8, 10, 14, 0.7)',
             backdropFilter: 'blur(3px)',
             display: 'grid', placeItems: 'center', padding: '16px', zIndex: 1060
-        }} ref={overlayRef} onClick={(e) => { if (e.target === overlayRef.current) onClose(); }}>
+        }} ref={overlayRef} role="dialog" aria-modal="true" aria-label={title} onClick={(e) => { if (e.target === overlayRef.current) onClose(); }}>
             <div style={{
                 background: C.panel,
                 width: '100%',

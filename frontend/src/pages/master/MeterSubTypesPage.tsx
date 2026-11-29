@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { metersApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 interface SubTypeForm {
     meterTypeId: string;
@@ -14,6 +15,7 @@ const emptyForm: SubTypeForm = { meterTypeId: '', subTypeName: '', isActive: tru
 
 const MeterSubTypesPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -122,7 +124,7 @@ const MeterSubTypesPage: React.FC = () => {
             setShowDelete(false); setDeleteTarget(null);
             fetchData();
         } catch (err: any) {
-            alert(err.response?.data?.message || t('ลบล้มเหลว', 'Failed to delete'));
+            notify(err.response?.data?.message || t('ลบล้มเหลว', 'Failed to delete'));
         }
         setDeleting(false);
     };

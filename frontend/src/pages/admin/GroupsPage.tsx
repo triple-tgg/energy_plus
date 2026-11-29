@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { usersApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 interface GroupForm {
     groupName: string;
@@ -27,6 +28,7 @@ const MODULE_KEYS = [
 
 const GroupsPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -162,7 +164,7 @@ const GroupsPage: React.FC = () => {
             setDeleteTarget(null);
             fetchData();
         } catch (err: any) {
-            alert(err.response?.data?.message || t('ลบกลุ่มล้มเหลว', 'Failed to delete group'));
+            notify(err.response?.data?.message || t('ลบกลุ่มล้มเหลว', 'Failed to delete group'));
         }
         setDeleting(false);
     };

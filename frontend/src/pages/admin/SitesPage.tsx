@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { sitesApi, usersApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 interface SiteForm {
     siteName: string;
@@ -16,6 +17,7 @@ const emptyForm: SiteForm = { siteName: '', siteNameTh: '', siteNameEn: '', site
 
 const SitesPage: React.FC = () => {
     const { t, language } = useLanguage();
+    const { notify } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -154,7 +156,7 @@ const SitesPage: React.FC = () => {
             setDeleteTarget(null);
             fetchData();
         } catch (err: any) {
-            alert(err.response?.data?.message || t('ลบไซต์ล้มเหลว', 'Failed to delete site'));
+            notify(err.response?.data?.message || t('ลบไซต์ล้มเหลว', 'Failed to delete site'));
         }
         setDeleting(false);
     };

@@ -4,6 +4,7 @@ import Modal from '../../components/ui/Modal';
 import StatusBadge from '../../components/ui/StatusBadge';
 import { exportApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 interface ExportForm {
     name: string;
@@ -16,6 +17,7 @@ const emptyForm: ExportForm = { name: '', exportPath: '', scheduleEvery: '', isA
 
 const ExportSettingsPage: React.FC = () => {
     const { t, language } = useLanguage();
+    const { notify } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -86,7 +88,7 @@ const ExportSettingsPage: React.FC = () => {
             await exportApi.delete(deleteTarget.id);
             setSuccessMsg(t('ลบสำเร็จ!', 'Deleted successfully!'));
             setShowDelete(false); setDeleteTarget(null); fetchData();
-        } catch (err: any) { alert(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
+        } catch (err: any) { notify(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
         setDeleting(false);
     };
 

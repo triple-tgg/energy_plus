@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { metersApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 interface LoopForm {
     portNo: string;
@@ -20,6 +21,7 @@ const emptyForm: LoopForm = {
 
 const LoopsPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -122,7 +124,7 @@ const LoopsPage: React.FC = () => {
             await metersApi.deleteLoop(deleteTarget.loop_id);
             setSuccessMsg(t('ลบลูปสำเร็จ!', 'Loop deleted successfully!'));
             setShowDelete(false); setDeleteTarget(null); fetchData();
-        } catch (err: any) { alert(err.response?.data?.message || t('ลบลูปล้มเหลว', 'Failed to delete loop')); }
+        } catch (err: any) { notify(err.response?.data?.message || t('ลบลูปล้มเหลว', 'Failed to delete loop')); }
         setDeleting(false);
     };
 

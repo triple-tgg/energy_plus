@@ -192,10 +192,71 @@ export class MetersService {
     }
 
     async deleteMeter(meterId: number) {
-        const result = await query(`DELETE FROM meter WHERE meter_id = $1 RETURNING meter_id`, [meterId]);
-        if (result.rows.length === 0) throw new AppError(404, 'NOT_FOUND', 'Meter not found');
+        const client = await getClient();
+        let deletedMeter: { meter_id: number };
+        try {
+            await client.query('BEGIN');
+            const existing = await client.query('SELECT meter_id FROM meter WHERE meter_id = $1 FOR UPDATE', [meterId]);
+            if (existing.rows.length === 0) throw new AppError(404, 'NOT_FOUND', 'Meter not found');
+
+            // Resolve the actual foreign keys so this also works on installations with
+            // optional tables. Keep history, but remove meter-specific configuration.
+            const references = await client.query<{
+                schema_name: string;
+                table_name: string;
+                column_name: string;
+                not_null: boolean;
+            }>(`
+                SELECT n.nspname AS schema_name, t.relname AS table_name,
+                       a.attname AS column_name, a.attnotnull AS not_null
+                FROM pg_constraint fk
+                JOIN pg_class t ON t.oid = fk.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = fk.conkey[1]
+                WHERE fk.contype = 'f' AND fk.confrelid = 'meter'::regclass
+                  AND array_length(fk.conkey, 1) = 1
+            `);
+            const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
+            const tableName = (schema: string, table: string) => `${quote(schema)}.${quote(table)}`;
+            const hasTable = (name: string) => references.rows.some((ref) => ref.table_name === name);
+
+            if (hasTable('alarm_config') && hasTable('alarm_log')) {
+                // Alarm history must not retain a reference to a configuration we remove.
+                await client.query(`
+                    UPDATE alarm_log SET alarm_config_id = NULL
+                    WHERE alarm_config_id IN (
+                        SELECT alarm_config_id FROM alarm_config WHERE meter_id = $1
+                    )
+                `, [meterId]);
+            }
+
+            const configurationTables = new Set([
+                'alarm_config', 'alarm_group_mapping', 'demand_meter_config',
+                'saving_meter_config', 'realtime_meter_map', 'layout_points',
+            ]);
+            for (const ref of references.rows) {
+                const table = tableName(ref.schema_name, ref.table_name);
+                const column = quote(ref.column_name);
+                if (configurationTables.has(ref.table_name)) {
+                    await client.query(`DELETE FROM ${table} WHERE ${column} = $1`, [meterId]);
+                } else if (!ref.not_null) {
+                    await client.query(`UPDATE ${table} SET ${column} = NULL WHERE ${column} = $1`, [meterId]);
+                } else {
+                    throw new AppError(409, 'METER_IN_USE', `Meter is still used by ${ref.table_name}`);
+                }
+            }
+
+            const result = await client.query('DELETE FROM meter WHERE meter_id = $1 RETURNING meter_id', [meterId]);
+            deletedMeter = result.rows[0];
+            await client.query('COMMIT');
+        } catch (error) {
+            await client.query('ROLLBACK');
+            throw error;
+        } finally {
+            client.release();
+        }
         await refreshMeterSubscriptions();
-        return result.rows[0];
+        return deletedMeter;
     }
 
     // Brands

@@ -3,9 +3,11 @@ import { companyApi } from '../../api/client';
 import { LoadingScreen } from '../../components/ui/LoadingScreen';
 import { Shield, Save, X, Pencil } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 const CompanyPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const [company, setCompany] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const [editing, setEditing] = useState(false);
@@ -35,8 +37,11 @@ const CompanyPage: React.FC = () => {
         try {
             await companyApi.update(form);
             setEditing(false);
-            alert(t('บันทึกข้อมูลบริษัทสำเร็จ', 'Company information saved successfully'));
-        } catch (e) { console.error(e); }
+            notify(t('บันทึกข้อมูลบริษัทสำเร็จ', 'Company information saved successfully'), 'success');
+        } catch (e: any) {
+            console.error(e);
+            notify(e.response?.data?.message || t('บันทึกข้อมูลบริษัทไม่สำเร็จ', 'Failed to save company information'));
+        }
     };
 
     if (loading) return <LoadingScreen />;

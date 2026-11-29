@@ -5,6 +5,7 @@ import StatusBadge from '../../components/ui/StatusBadge';
 import { layoutsApi, metersApi } from '../../api/client';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 import { Search, ZoomIn, ZoomOut, RotateCcw, Filter, Eye, EyeOff, Layers, CheckCircle2, AlertCircle } from 'lucide-react';
 import { STANDARD_METER_TYPES, resolveMeterType, renderMeterTypeIcon } from '../../config/meterTypes';
 
@@ -129,6 +130,7 @@ const getIconColor = (iconName: string | null | undefined, fallbackColor: string
 const LayoutSettingsPage: React.FC = () => {
     const { theme } = useTheme();
     const { t, language } = useLanguage();
+    const { notify } = useDialog();
     const C = THEMES[theme];
 
     // --- Layout CRUD state ---
@@ -268,7 +270,7 @@ const LayoutSettingsPage: React.FC = () => {
             await layoutsApi.delete(deleteTarget.id);
             setSuccessMsg(t('ลบสำเร็จ!', 'Deleted successfully!'));
             setShowDelete(false); setDeleteTarget(null); fetchData();
-        } catch (err: any) { alert(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
+        } catch (err: any) { notify(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
         setDeleting(false);
     };
 
@@ -358,7 +360,7 @@ const LayoutSettingsPage: React.FC = () => {
             const ptRes = await layoutsApi.getPoints(editorLayout.id);
             setPoints((ptRes.data.data || []).map(parsePoint));
         } catch (err: any) {
-            alert(err.response?.data?.message || t('บันทึกจุดไม่สำเร็จ', 'Save points failed'));
+            notify(err.response?.data?.message || t('บันทึกจุดไม่สำเร็จ', 'Save points failed'));
         }
         setPointSaving(false);
     };

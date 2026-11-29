@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { usersApi, sitesApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 interface UserForm {
     userName: string;
@@ -36,6 +37,7 @@ const MODULE_KEYS = [
 
 const UsersPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -215,7 +217,7 @@ const UsersPage: React.FC = () => {
             setDeleteTarget(null);
             fetchData();
         } catch (err: any) {
-            alert(err.response?.data?.message || t('ลบผู้ใช้งานล้มเหลว', 'Failed to delete user'));
+            notify(err.response?.data?.message || t('ลบผู้ใช้งานล้มเหลว', 'Failed to delete user'));
         }
         setDeleting(false);
     };

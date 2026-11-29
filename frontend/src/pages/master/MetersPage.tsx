@@ -4,6 +4,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { metersApi, sitesApi, licenseApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { AlertTriangle, History, AlertCircle, Info, CheckCircle2 } from 'lucide-react';
@@ -93,6 +94,7 @@ const MetersPage: React.FC = () => {
     const { user } = useAuth();
     const navigate = useNavigate();
     const { t, language } = useLanguage();
+    const { notify, confirm } = useDialog();
     const { theme } = useTheme();
     const C = THEMES[theme];
     const [data, setData] = useState<any[]>([]);
@@ -274,7 +276,7 @@ const MetersPage: React.FC = () => {
 
     const handleCreate = () => {
         if (isQuotaFull) {
-            alert(t(
+            notify(t(
                 `⚠️ ไม่สามารถเพิ่มมิเตอร์ได้ เนื่องจากครบโควตา License แล้ว (${licenseStatus?.usedMeters}/${licenseStatus?.maxMeters} ตัว)\n\nกรุณาติดต่อผู้ดูแลระบบ หรือไปที่เมนู Settings > License เพื่ออัปเกรด License Key`,
                 `⚠️ Cannot add meter: License quota limit reached (${licenseStatus?.usedMeters}/${licenseStatus?.maxMeters} meters).\n\nPlease go to "Settings > License" to upgrade your License Key.`
             ));
@@ -361,7 +363,7 @@ const MetersPage: React.FC = () => {
             await metersApi.delete(deleteTarget.meter_id);
             setSuccessMsg(t('ลบมิเตอร์สำเร็จ!', 'Meter deleted successfully!'));
             setShowDelete(false); setDeleteTarget(null); fetchData();
-        } catch (err: any) { alert(err.response?.data?.message || t('ลบมิเตอร์ล้มเหลว', 'Failed to delete meter')); }
+        } catch (err: any) { notify(err.response?.data?.message || t('ลบมิเตอร์ล้มเหลว', 'Failed to delete meter')); }
         setDeleting(false);
     };
 
@@ -410,13 +412,13 @@ const MetersPage: React.FC = () => {
             const allMeters = res.data.data || [];
 
             if (allMeters.length === 0) {
-                alert(t('ไม่มีข้อมูลมิเตอร์', 'No meter data found'));
+                notify(t('ไม่มีข้อมูลมิเตอร์', 'No meter data found'));
                 return;
             }
 
             const printWindow = window.open('', '_blank');
             if (!printWindow) {
-                alert(t('กรุณาอนุญาตให้แสดงหน้าต่างป๊อปอัพ', 'Please allow popups for this site'));
+                notify(t('กรุณาอนุญาตให้แสดงหน้าต่างป๊อปอัพ', 'Please allow popups for this site'));
                 return;
             }
 
@@ -527,7 +529,7 @@ const MetersPage: React.FC = () => {
             printWindow.document.close();
         } catch (err) {
             console.error('Failed to print QR codes:', err);
-            alert(t('ไม่สามารถดึงข้อมูลเพื่อพิมพ์ QR Code ได้', 'Failed to fetch QR codes'));
+            notify(t('ไม่สามารถดึงข้อมูลเพื่อพิมพ์ QR Code ได้', 'Failed to fetch QR codes'));
         }
         setLoading(false);
     };
@@ -555,7 +557,7 @@ const MetersPage: React.FC = () => {
             setShowManualModal(true);
         } catch (err) {
             console.error(err);
-            alert(t('ไม่สามารถโหลดข้อมูลมิเตอร์ได้', 'Failed to load meters'));
+            notify(t('ไม่สามารถโหลดข้อมูลมิเตอร์ได้', 'Failed to load meters'));
         }
         setSaving(false);
     };
@@ -592,14 +594,14 @@ const MetersPage: React.FC = () => {
                 const confirmMsg = language === 'th'
                     ? `⚠️ ค่าที่ป้อน (${numVal.toFixed(3)}) น้อยกว่าค่าบันทึกก่อนหน้า (${latestRecorded.toFixed(3)}) เล็กน้อย (${diff.toFixed(3)})\n\nอาจเกิดจากการปัดเศษ หากไม่มีการใช้ไฟหรือน้ำ แนะนำให้คีย์ค่าเท่ากับเดือนก่อนหน้า (${latestRecorded.toFixed(3)}) เพื่อป้องกันความผิดพลาดจากการลบค่า MAX\n\nต้องการยืนยันบันทึกค่านี้ใช่หรือไม่?`
                     : `⚠️ Entered value (${numVal.toFixed(3)}) is slightly less than previous reading (${latestRecorded.toFixed(3)}) by ${diff.toFixed(3)}.\n\nAre you sure you want to save?`;
-                if (!window.confirm(confirmMsg)) {
+                if (!(await confirm(confirmMsg))) {
                     return;
                 }
             } else if (diff < -0.005) {
                 const confirmMsg = language === 'th'
                     ? `🔄 ตรวจพบเลขมิเตอร์ (${numVal.toFixed(3)}) น้อยกว่าครั้งก่อนหน้า (${latestRecorded.toFixed(3)})\n\nเป็นการครบรอบมิเตอร์ (Rollover) หรือไม่?\nหากไม่ใช่ กรุณาตรวจสอบเลขหน้าปัดอีกครั้ง\n\nต้องการยืนยันบันทึกใช่หรือไม่?`
                     : `🔄 Entered reading (${numVal.toFixed(3)}) is less than previous (${latestRecorded.toFixed(3)}). Is this a meter rollover?\n\nConfirm to proceed?`;
-                if (!window.confirm(confirmMsg)) {
+                if (!(await confirm(confirmMsg))) {
                     return;
                 }
             }
@@ -793,7 +795,7 @@ const MetersPage: React.FC = () => {
                 const parsed = parseSheetData(sheet);
 
                 if (parsed.length === 0) {
-                    alert(t('ไม่พบข้อมูลมิเตอร์ใน Sheet นี้ กรุณาเลือก Sheet ที่ต้องการ', 'No meter data found in this sheet. Please select a sheet.'));
+                    notify(t('ไม่พบข้อมูลมิเตอร์ใน Sheet นี้ กรุณาเลือก Sheet ที่ต้องการ', 'No meter data found in this sheet. Please select a sheet.'));
                 }
 
                 setParsedMeters(parsed);
@@ -801,7 +803,7 @@ const MetersPage: React.FC = () => {
                 setShowImportPreview(true);
             } catch (err) {
                 console.error(err);
-                alert(t('ไม่สามารถอ่านไฟล์ Excel ได้', 'Failed to read Excel file'));
+                notify(t('ไม่สามารถอ่านไฟล์ Excel ได้', 'Failed to read Excel file'));
             }
         };
         reader.readAsArrayBuffer(file);
@@ -834,7 +836,7 @@ const MetersPage: React.FC = () => {
             fetchData();
             fetchLookups();
         } catch (err: any) {
-            alert(err.response?.data?.message || t('นำเข้าข้อมูลล้มเหลว', 'Import failed'));
+            notify(err.response?.data?.message || t('นำเข้าข้อมูลล้มเหลว', 'Import failed'));
         }
         setImporting(false);
     };

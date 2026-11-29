@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { metersApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 interface BrandForm {
     meterBrandName: string;
@@ -15,6 +16,7 @@ const emptyForm: BrandForm = { meterBrandName: '', modelName: '', notes: '', isA
 
 const BrandsPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -105,7 +107,7 @@ const BrandsPage: React.FC = () => {
             await metersApi.deleteBrand(deleteTarget.meter_brand_id);
             setSuccessMsg(t('ลบรุ่นสำเร็จ!', 'Model deleted successfully!'));
             setShowDelete(false); setDeleteTarget(null); fetchData();
-        } catch (err: any) { alert(err.response?.data?.message || t('ลบรุ่นล้มเหลว', 'Failed to delete model')); }
+        } catch (err: any) { notify(err.response?.data?.message || t('ลบรุ่นล้มเหลว', 'Failed to delete model')); }
         setDeleting(false);
     };
 

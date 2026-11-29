@@ -9,6 +9,7 @@ import { exportReport, fetchAllReportRows, type ReportExportFormat } from '../..
 import { LayoutGrid, Trash2, DownloadCloud, AlertTriangle, ShieldAlert } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", monospace';
 const today = new Intl.DateTimeFormat('en-CA', {
@@ -32,6 +33,7 @@ const THEMES = {
 const AlarmReportPage: React.FC = () => {
     const { theme } = useTheme();
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const C = THEMES[theme];
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
@@ -81,7 +83,7 @@ const AlarmReportPage: React.FC = () => {
             setData(prev => prev.map(d => d.id === row.id ? { ...d, acknowledged: true, acknowledged_at: new Date().toISOString() } : d));
             setTimeout(() => setSuccessMsg(''), 3000);
         } catch (err) {
-            alert(t('การยืนยัน (Acknowledge) ล้มเหลว', 'Acknowledgement failed'));
+            notify(t('การยืนยัน (Acknowledge) ล้มเหลว', 'Acknowledgement failed'));
         }
     };
 
@@ -90,7 +92,7 @@ const AlarmReportPage: React.FC = () => {
             reportsApi.getAlarms({ ...currentFilters, page: exportPage, limit: exportLimit })
         );
         if (!rows.length) {
-            alert(t('ไม่มีข้อมูลสำหรับส่งออก', 'No data to export'));
+            notify(t('ไม่มีข้อมูลสำหรับส่งออก', 'No data to export'));
             return false;
         }
         const exportRows = rows.map((row: any) => ({
@@ -116,7 +118,7 @@ const AlarmReportPage: React.FC = () => {
         try {
             await runExport(format);
         } catch (err) {
-            alert(t('การส่งออกข้อมูลล้มเหลว', 'Export failed'));
+            notify(t('การส่งออกข้อมูลล้มเหลว', 'Export failed'));
         } finally { setExporting(false); }
     };
 
@@ -142,7 +144,7 @@ const AlarmReportPage: React.FC = () => {
             setPage(1);
             await fetchData();
         } catch (err: any) {
-            alert(err.response?.data?.message || t('การล้างข้อมูลล้มเหลว', 'Failed to clear data'));
+            notify(err.response?.data?.message || t('การล้างข้อมูลล้มเหลว', 'Failed to clear data'));
         } finally {
             setClearing(false);
         }

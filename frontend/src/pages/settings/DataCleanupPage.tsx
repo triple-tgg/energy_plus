@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { dataCleanupApi } from '../../api/client';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 import { Database, Trash2, Clock, HardDrive, AlertTriangle, CheckCircle, RefreshCw, LayoutGrid } from 'lucide-react';
 
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", monospace';
@@ -53,13 +54,13 @@ interface RealtimeStats {
 const DataCleanupPage: React.FC = () => {
     const { theme } = useTheme();
     const { t } = useLanguage();
+    const { confirm } = useDialog();
     const C = THEMES[theme];
 
     const [stats, setStats] = useState<RealtimeStats | null>(null);
     const [loading, setLoading] = useState(true);
     const [retentionHours, setRetentionHours] = useState(24);
     const [purging, setPurging] = useState(false);
-    const [showConfirm, setShowConfirm] = useState(false);
     const [result, setResult] = useState<{
         deleted: number;
         realtimeDeleted?: number;
@@ -83,7 +84,6 @@ const DataCleanupPage: React.FC = () => {
     useEffect(() => { fetchStats(); }, [fetchStats]);
 
     const handlePurge = async () => {
-        setShowConfirm(false);
         setPurging(true);
         setResult(null);
         try {
@@ -110,6 +110,18 @@ const DataCleanupPage: React.FC = () => {
         retentionHours <= 168 ? stats.rows_older_than_7d :
         stats.rows_older_than_30d
     ) : 0;
+
+    const handleConfirmPurge = async () => {
+        const message = t(
+            `คุณกำลังจะลบข้อมูล Realtime ที่เก่ากว่า ${selectedOption?.labelTh}\nข้อมูลประมาณ ${formatNumber(rowsToDelete)} รายการจะถูกลบ\n\nการดำเนินการนี้ไม่สามารถย้อนกลับได้`,
+            `You are about to delete realtime data older than ${selectedOption?.labelEn}\nApproximately ${formatNumber(rowsToDelete)} records will be deleted\n\nThis action cannot be undone.`
+        );
+        if (await confirm(message, {
+            title: t('ยืนยันการลบข้อมูล', 'Confirm Data Purge'),
+            confirmText: t('ยืนยันลบ', 'Confirm Delete'),
+            destructive: true,
+        })) await handlePurge();
+    };
 
     return (
         <div>
@@ -281,7 +293,7 @@ const DataCleanupPage: React.FC = () => {
                         </select>
 
                         <button
-                            onClick={() => setShowConfirm(true)}
+                            onClick={handleConfirmPurge}
                             disabled={purging || !stats || (stats.total_rows === 0 && (stats.historical?.actual_total_rows || 0) === 0)}
                             style={{
                                 background: C.red, color: '#fff', border: 'none', borderRadius: 6,
@@ -304,49 +316,6 @@ const DataCleanupPage: React.FC = () => {
                     </div>
                 </div>
             </div>
-
-            {/* Confirm Modal */}
-            {showConfirm && (
-                <div style={{
-                    position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(4px)',
-                }} onClick={() => setShowConfirm(false)}>
-                    <div onClick={e => e.stopPropagation()} style={{
-                        background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: '24px 28px',
-                        maxWidth: 420, width: '90%', boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
-                    }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-                            <div style={{ width: 36, height: 36, borderRadius: '50%', background: C.red + '20', display: 'grid', placeItems: 'center' }}>
-                                <AlertTriangle size={20} style={{ color: C.red }} />
-                            </div>
-                            <div style={{ fontWeight: 700, fontSize: 16, color: C.ink }}>{t('ยืนยันการลบข้อมูล', 'Confirm Data Purge')}</div>
-                        </div>
-
-                        <div style={{ color: C.sub, fontSize: 13, lineHeight: 1.6, marginBottom: 20 }}>
-                            {t(
-                                `คุณกำลังจะลบข้อมูล Realtime ที่เก่ากว่า ${selectedOption?.labelTh}`,
-                                `You are about to delete realtime data older than ${selectedOption?.labelEn}`
-                            )}
-                            <br />
-                            <strong style={{ color: C.red }}>{t(`ข้อมูลประมาณ ${formatNumber(rowsToDelete)} รายการจะถูกลบ`, `Approximately ${formatNumber(rowsToDelete)} records will be deleted`)}</strong>
-                            <br /><br />
-                            {t('การดำเนินการนี้ไม่สามารถย้อนกลับได้', 'This action cannot be undone.')}
-                        </div>
-
-                        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-                            <button onClick={() => setShowConfirm(false)} style={{
-                                background: C.panel2, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 6,
-                                padding: '8px 20px', fontSize: 13, cursor: 'pointer', fontFamily: MONO,
-                            }}>{t('ยกเลิก', 'Cancel')}</button>
-                            <button onClick={handlePurge} style={{
-                                background: C.red, color: '#fff', border: 'none', borderRadius: 6,
-                                padding: '8px 20px', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: MONO,
-                                display: 'flex', alignItems: 'center', gap: 6,
-                            }}><Trash2 size={14} /> {t('ยืนยันลบ', 'Confirm Delete')}</button>
-                        </div>
-                    </div>
-                </div>
-            )}
 
             <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
         </div>
