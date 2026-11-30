@@ -3,12 +3,13 @@ import { AreaChart, Area, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
 import {
     Activity, ShieldAlert, Cpu, Radio, Zap, RefreshCw, AlertTriangle, LayoutGrid, X,
     ChevronDown, Gauge, BatteryCharging, TrendingUp, BarChart2, Check, RotateCcw,
-    SlidersHorizontal, Layers, Filter, Sparkles, Clock, Eye, EyeOff, Search
+    SlidersHorizontal, Layers, Filter, Sparkles, Clock, Eye, EyeOff, Search, Download
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { realtimeApi } from '../../api/client';
 import { LoadingScreen } from '../../components/ui/LoadingScreen';
+import { exportChartToJpg } from '../../utils/exportChart';
 
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", monospace';
 
@@ -67,6 +68,10 @@ interface RealtimeMeterData {
     received_at: string;
     last_nonzero_datetime?: string;
     last_nonzero_received_at?: string;
+    data_source?: 'realtime' | '15min' | 'none';
+    is_online_stream?: boolean;
+    realtime_received_at?: string;
+    actual_date_keep?: string;
 }
 
 interface ChartDataPoint {
@@ -177,11 +182,18 @@ const REALTIME_STALE_MS = 120000;
 export const getMeterRealtimeStatus = (m: RealtimeMeterData, now = Date.now()): RealtimeStatus => {
     if (m.is_active === false || m.meter_status === 'disabled') return 'inactive';
 
-    const receivedAt = m.received_at ? new Date(m.received_at).getTime() : 0;
-    const deviceTime = m.device_datetime ? new Date(m.device_datetime.replace(/[Z]$/i, '').replace(/[+-]\d{2}:\d{2}$/, '')).getTime() : 0;
-    const latestTime = Math.max(receivedAt, deviceTime);
+    // Check if there is an active realtime stream or recent 15-minute summary reading
+    const realtimeAt = m.realtime_received_at ? new Date(m.realtime_received_at).getTime() : 0;
+    const isStreamActive = m.is_online_stream === true || (realtimeAt > 0 && (now - realtimeAt <= REALTIME_STALE_MS));
 
-    if (latestTime === 0 || (now - latestTime > REALTIME_STALE_MS)) {
+    const fifteenMinAt = (m.actual_date_keep || m.received_at || m.device_datetime)
+        ? new Date(m.actual_date_keep || m.received_at || m.device_datetime).getTime()
+        : 0;
+    // 15-minute summary is considered active if received within 45 minutes (approx 3 intervals)
+    const isFifteenMinActive = fifteenMinAt > 0 && (now - fifteenMinAt <= 45 * 60 * 1000);
+
+    const isConnected = isStreamActive || isFifteenMinActive;
+    if (!isConnected) {
         return 'offline'; // No Signal
     }
 
@@ -211,31 +223,40 @@ export const getRealtimeStatusInfo = (status: RealtimeStatus | string) => {
     }
 };
 
-/** Format device_datetime from DB — DB stores Bangkok time but PG sends as UTC.
- *  Strip timezone suffix so JS treats it as local time (no double +7 offset). */
-const formatDeviceTime = (dt: string | null | undefined, mode: 'time' | 'full' | 'auto' = 'auto'): string => {
+const TIMEZONE_TH = 'Asia/Bangkok';
+
+/** Format device_datetime / received_at to Thai time (Asia/Bangkok, UTC+7). */
+const formatDeviceTime = (dt: string | number | null | undefined, mode: 'time' | 'full' | 'auto' = 'auto'): string => {
     if (!dt) return '—';
     try {
-        // Strip Z, +00, +07 etc. so JS treats as local time (already Bangkok)
-        const stripped = dt.replace(/[Z]$/i, '').replace(/[+-]\d{2}:\d{2}$/, '').replace(/[+-]\d{4}$/, '');
-        const d = new Date(stripped);
+        let d: Date;
+        if (typeof dt === 'number') {
+            d = new Date(dt);
+        } else {
+            const str = String(dt).trim();
+            d = new Date(str);
+            if (isNaN(d.getTime())) {
+                d = new Date(str.replace(' ', 'T'));
+            }
+        }
         if (isNaN(d.getTime())) return '—';
+
         if (mode === 'full') {
-            return d.toLocaleString('th-TH');
+            return d.toLocaleString('th-TH', { timeZone: TIMEZONE_TH, hour12: false });
         }
         if (mode === 'time') {
-            return d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            return d.toLocaleTimeString('th-TH', { timeZone: TIMEZONE_TH, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
         }
-        // 'auto': If date is today, show HH:mm:ss. If older, show DD/MM HH:mm:ss
-        const now = new Date();
-        const isSameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-        if (isSameDay) {
-            return d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        // 'auto': If date is today in Bangkok, show HH:mm:ss. If older, show DD/MM HH:mm:ss
+        const todayBangkok = new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE_TH, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        const dateBangkok = new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE_TH, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+        const timeBangkok = d.toLocaleTimeString('th-TH', { timeZone: TIMEZONE_TH, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+
+        if (todayBangkok === dateBangkok) {
+            return timeBangkok;
         }
-        const day = String(d.getDate()).padStart(2, '0');
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const time = d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        return `${day}/${month} ${time}`;
+        const [y, m, day] = dateBangkok.split('-');
+        return `${day}/${m} ${timeBangkok}`;
     } catch { return '—'; }
 };
 
@@ -250,11 +271,10 @@ const CATEGORY_TABS = [
 ];
 
 const TIME_RANGES = [
-    { minutes: 360, labelTh: '6 ชม. (24 จุด)', labelEn: '6h (24 pts)' },
-    { minutes: 720, labelTh: '12 ชม. (48 จุด)', labelEn: '12h (48 pts)' },
-    { minutes: 1440, labelTh: '24 ชม. (96 จุด)', labelEn: '24h (96 pts)' },
-    { minutes: 4320, labelTh: '3 วัน', labelEn: '3 Days' },
-    { minutes: 10080, labelTh: '7 วัน', labelEn: '7 Days' },
+    { minutes: 1440, labelTh: '24 ชม.', labelEn: '24hrs' },
+    { minutes: 10080, labelTh: '7 วัน', labelEn: '7days' },
+    { minutes: 43200, labelTh: '1 เดือน', labelEn: 'month' },
+    { minutes: 525600, labelTh: '1 ปี', labelEn: 'year' },
 ];
 
 interface MeterGraphModalProps {
@@ -289,7 +309,7 @@ const MeterGraphModal: React.FC<MeterGraphModalProps> = ({
             const res = await realtimeApi.getMeterHistory({ meterId: meter.meter_id, minutes });
             if (res.data?.success && Array.isArray(res.data.data)) {
                 setHistoryData(res.data.data);
-                setLastSync(new Date().toLocaleTimeString(language === 'th' ? 'th-TH' : 'en-US'));
+                setLastSync(new Date().toLocaleTimeString(language === 'th' ? 'th-TH' : 'en-US', { timeZone: TIMEZONE_TH }));
             }
         } catch (err) {
             console.error('Failed to fetch meter history:', err);
@@ -348,6 +368,39 @@ const MeterGraphModal: React.FC<MeterGraphModalProps> = ({
     const activeMetricDefs = METRIC_DEFS.filter(m => selectedKeys.has(m.key));
 
     const locationParts = [meter.building_name, meter.zone_name, meter.floor != null ? `${t('ชั้น', 'Fl.')} ${meter.floor}` : ''].filter(Boolean);
+
+    const chartContainerRef = useRef<HTMLDivElement>(null);
+    const [exporting, setExporting] = useState(false);
+
+    const handleExportJpg = async () => {
+        if (!chartContainerRef.current) return;
+        setExporting(true);
+        try {
+            const timeLabel = TIME_RANGES.find(tr => tr.minutes === minutes);
+            const rangeText = timeLabel ? (language === 'th' ? timeLabel.labelTh : timeLabel.labelEn) : `${minutes}m`;
+            const dateStr = new Date().toISOString().slice(0, 10);
+            const fileName = `${meter.meter_code || 'meter'}_graph_${rangeText}_${dateStr}`;
+            const locationStr = [meter.site_name, meter.building_name, meter.zone_name].filter(Boolean).join(' › ');
+
+            await exportChartToJpg({
+                element: chartContainerRef.current,
+                fileName,
+                title: `${meter.meter_name} (${meter.meter_code})`,
+                subtitle: `${locationStr ? locationStr + ' · ' : ''}${t('ช่วงเวลา', 'Range')}: ${rangeText} · ${new Date().toLocaleString(language === 'th' ? 'th-TH' : 'en-US', { timeZone: TIMEZONE_TH })}`,
+                backgroundColor: C.panel,
+                textColor: C.ink,
+                legend: activeMetricDefs.map(m => ({
+                    label: language === 'th' ? m.labelTh : m.labelEn,
+                    color: m.color,
+                    unit: m.unit,
+                })),
+            });
+        } catch (err) {
+            console.error('Failed to export graph to JPG:', err);
+        } finally {
+            setExporting(false);
+        }
+    };
 
     // Summary calculations
     const latestKwh = meter.import_kwhr;
@@ -408,12 +461,6 @@ const MeterGraphModal: React.FC<MeterGraphModalProps> = ({
                                         </span>
                                     );
                                 })()}
-                                <span style={{
-                                    fontSize: 9.5, fontWeight: 700, fontFamily: MONO, padding: '2px 7px',
-                                    background: `${C.accent}20`, color: C.accent, border: `1px solid ${C.accent}40`
-                                }}>
-                                    📊 {t('ข้อมูลสรุปทุก 15 นาที', '15-MIN INTERVAL SUMMARY')}
-                                </span>
                             </div>
                             <div style={{ fontFamily: MONO, fontSize: 10.5, color: C.barSub, marginTop: 2 }}>
                                 {locationParts.length > 0 ? locationParts.join(' › ') : meter.site_name || '—'}
@@ -442,6 +489,24 @@ const MeterGraphModal: React.FC<MeterGraphModalProps> = ({
                                 </button>
                             ))}
                         </div>
+
+                        {/* Export JPG Button */}
+                        <button
+                            onClick={handleExportJpg}
+                            disabled={exporting || loading || historyData.length === 0}
+                            title={t('ส่งออกกราฟเป็นไฟล์ JPG', 'Export Graph as JPG')}
+                            style={{
+                                background: C.panel2, border: `1px solid ${C.line}`, color: C.ink,
+                                cursor: exporting || loading || historyData.length === 0 ? 'not-allowed' : 'pointer',
+                                padding: '5px 10px', borderRadius: 4, display: 'flex', alignItems: 'center', gap: 5,
+                                fontFamily: MONO, fontSize: 11, fontWeight: 600,
+                                opacity: exporting || loading || historyData.length === 0 ? 0.6 : 1,
+                                transition: 'all 0.15s ease',
+                            }}
+                        >
+                            <Download size={13} color={C.accent} />
+                            <span>{exporting ? t('กำลังส่งออก...', 'Exporting...') : 'JPG'}</span>
+                        </button>
 
                         {/* Refresh Button */}
                         <button
@@ -585,7 +650,7 @@ const MeterGraphModal: React.FC<MeterGraphModalProps> = ({
                     {loading && historyData.length === 0 ? (
                         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.sub, fontFamily: MONO, gap: 10 }}>
                             <RefreshCw size={20} className="spin" />
-                            <span>{t('กำลังโหลดข้อมูลสรุปทุก 15 นาที...', 'Loading 15-minute summary data...')}</span>
+                            <span>{t('กำลังโหลดข้อมูล...', 'Loading data...')}</span>
                         </div>
                     ) : activeMetricDefs.length === 0 ? (
                         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: C.sub, fontFamily: MONO, gap: 8 }}>
@@ -596,13 +661,14 @@ const MeterGraphModal: React.FC<MeterGraphModalProps> = ({
                             }}>{t('เปิดค่าเริ่มต้น (Power / Voltage / Current / PF)', 'Reset to Default Metrics')}</button>
                         </div>
                     ) : (
-                        <div style={{ width: '100%', height: 350 }}>
+                        <div ref={chartContainerRef} style={{ width: '100%', height: 350 }}>
                             <ResponsiveContainer width="100%" height="100%">
                                 <LineChart data={historyData} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
                                     <CartesianGrid strokeDasharray="3 3" stroke={C.line} opacity={0.6} />
                                     <XAxis
                                         dataKey={minutes > 1440 ? 'full_time' : 'time'}
                                         stroke={C.sub}
+                                        minTickGap={24}
                                         style={{ fontSize: 10, fontFamily: MONO, fontWeight: 600 }}
                                     />
                                     <YAxis
@@ -676,7 +742,7 @@ const MeterGraphModal: React.FC<MeterGraphModalProps> = ({
                     </div>
                     <div style={{ fontFamily: MONO }}>
                         <div style={{ fontSize: 9.5, color: C.sub, textTransform: 'uppercase' }}>{t('พลังงานสะสม', 'Total Energy')}</div>
-                        <div style={{ fontSize: 15, fontWeight: 700, color: C.green }}>{latestKwh.toLocaleString([], { minimumFractionDigits: 1, maximumFractionDigits: 1 })} <span style={{ fontSize: 10, color: C.sub }}>kWh</span></div>
+                        <div style={{ fontSize: 15, fontWeight: 700, color: C.green }}>{latestKwh.toLocaleString([], { minimumFractionDigits: 3, maximumFractionDigits: 3 })} <span style={{ fontSize: 10, color: C.sub }}>kWh</span></div>
                     </div>
                 </div>
             </div>
@@ -804,7 +870,7 @@ const RealtimePage: React.FC = () => {
             const rows = res.data?.data || [];
             setAlerts(rows.map((row: any) => ({
                 id: String(row.id),
-                time: new Date(row.occurred_at).toLocaleTimeString(language === 'th' ? 'th-TH' : 'en-US'),
+                time: new Date(row.occurred_at).toLocaleTimeString(language === 'th' ? 'th-TH' : 'en-US', { timeZone: TIMEZONE_TH }),
                 msg: row.message,
                 type: /high|critical|danger/i.test(String(row.alarm_type || '')) ? 'danger' : 'warning',
             })));
@@ -845,7 +911,7 @@ const RealtimePage: React.FC = () => {
                 setMeters(processedMeters);
                 setDbSyncStatus('active');
                 setInitialLoading(false);
-                setLastFetchTime(new Date().toLocaleTimeString());
+                setLastFetchTime(new Date().toLocaleTimeString(language === 'th' ? 'th-TH' : 'en-US', { timeZone: TIMEZONE_TH }));
 
                 // Flash detection
                 let hasUpdates = false;
@@ -895,7 +961,7 @@ const RealtimePage: React.FC = () => {
                 const bucketMap = new Map<string, ChartDataPoint>();
 
                 rows.forEach((row: any) => {
-                    const time = row.time || (row.t ? new Date(String(row.t).replace(/[Z]$/i, '')).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : '—');
+                    const time = row.time || (row.t ? new Date(row.t).toLocaleTimeString('th-TH', { timeZone: TIMEZONE_TH, hour: '2-digit', minute: '2-digit' }) : '—');
                     const label = row.meter_name || row.meter_code || `M${row.meter_id}`;
 
                     if (!bucketMap.has(time)) {
@@ -977,14 +1043,24 @@ const RealtimePage: React.FC = () => {
 
     // Summary calculations
     const now = Date.now();
+    const isDbRealtimeMeter = (m: RealtimeMeterData): boolean => {
+        const sub = String(m.sub_type_name || '').trim().toUpperCase();
+        const typ = String(m.meter_type_name || '').trim().toUpperCase();
+        return sub === 'DB' || sub.startsWith('DB ') || sub.startsWith('DB-')
+            || typ === 'DB' || typ.startsWith('DB ') || typ.startsWith('DB-');
+    };
     const totalMeters = meters.length;
     const onlineMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'online');
     const zeroMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'zero');
     const noSignalMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'offline');
     const inactiveMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'inactive');
 
-    const totalPower = onlineMeters.reduce((sum, m) => sum + (m.kw_3ph || 0), 0);
-    const totalEnergy = meters.reduce((sum, m) => sum + (m.import_kwhr || 0), 0);
+    const dbMeters = meters.filter(isDbRealtimeMeter);
+    const dbPower = onlineMeters.filter(isDbRealtimeMeter).reduce((sum, m) => sum + (m.kw_3ph || 0), 0);
+    const dbEnergy = dbMeters.reduce((sum, m) => sum + (m.import_kwhr || 0), 0);
+
+    const totalPower = onlineMeters.filter(m => !isDbRealtimeMeter(m)).reduce((sum, m) => sum + (m.kw_3ph || 0), 0);
+    const totalEnergy = meters.filter(m => !isDbRealtimeMeter(m)).reduce((sum, m) => sum + (m.import_kwhr || 0), 0);
 
     // Calculate Average Power Factor across online meters with valid readings
     const pfMeters = onlineMeters.map(m => {
@@ -1168,8 +1244,13 @@ const RealtimePage: React.FC = () => {
                         {totalPower.toLocaleString([], { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kW
                     </h3>
                     <span style={{ fontSize: '11px', color: C.sub, fontWeight: 600, fontFamily: MONO }}>
-                        {t('ความต้องการกำลังไฟฟ้ารวมเรียลไทม์', 'AGGREGATED REALTIME POWER DEMAND')}
+                        {t('ความต้องการกำลังไฟฟ้ารวมเรียลไทม์ (ไม่รวม DB)', 'AGGREGATED REALTIME POWER DEMAND (EXCL. DB)')}
                     </span>
+                    {dbMeters.length > 0 && (
+                        <div style={{ marginTop: 6, padding: '3px 6px', background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.35)', fontFamily: MONO, fontSize: 10, color: '#10B981', fontWeight: 700 }}>
+                            ℹ️ DB Info ({dbMeters.length}): {dbPower.toLocaleString([], { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kW ({t('ไม่คิดรวม', 'Info')})
+                        </div>
+                    )}
                 </div>
 
                 {/* 2. Total Energy */}
@@ -1179,11 +1260,16 @@ const RealtimePage: React.FC = () => {
                         <BatteryCharging size={20} style={{ color: C.green }} />
                     </div>
                     <h3 style={{ fontSize: '24px', fontWeight: 800, fontFamily: MONO, margin: '10px 0 4px 0', color: C.green }}>
-                        {totalEnergy.toLocaleString([], { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kWh
+                        {totalEnergy.toLocaleString([], { minimumFractionDigits: 3, maximumFractionDigits: 3 })} kWh
                     </h3>
                     <span style={{ fontSize: '11px', color: C.sub, fontWeight: 600, fontFamily: MONO }}>
-                        {t('พลังงานไฟฟ้าสะสมรวมทุกมิเตอร์', 'ACCUMULATED ENERGY ACROSS METERS')}
+                        {t('พลังงานไฟฟ้าสะสมรวมทุกมิเตอร์ (ไม่รวม DB)', 'ACCUMULATED ENERGY ACROSS METERS (EXCL. DB)')}
                     </span>
+                    {dbMeters.length > 0 && (
+                        <div style={{ marginTop: 6, padding: '3px 6px', background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.35)', fontFamily: MONO, fontSize: 10, color: '#10B981', fontWeight: 700 }}>
+                            ℹ️ DB Info ({dbMeters.length}): {dbEnergy.toLocaleString([], { minimumFractionDigits: 3, maximumFractionDigits: 3 })} kWh ({t('ไม่คิดรวม', 'Info')})
+                        </div>
+                    )}
                 </div>
 
                 {/* 3. Average Power Factor */}
@@ -1631,7 +1717,15 @@ const RealtimePage: React.FC = () => {
                                                 </span>
                                             </td>
                                             <td style={{ padding: '14px 8px', fontWeight: 700, color: C.accent }}>
-                                                {m.meter_code}
+                                                <span>{m.meter_code}</span>
+                                                {isDbRealtimeMeter(m) && (
+                                                    <span style={{
+                                                        marginLeft: 6, padding: '1px 5px', fontSize: 9.5, fontWeight: 700,
+                                                        background: 'rgba(16,185,129,0.15)', color: '#10B981', border: '1px solid rgba(16,185,129,0.4)'
+                                                    }} title={t('มิเตอร์ตู้ DB (แสดงเป็น Information เท่านั้น ไม่นับรวมการใช้พลังงาน)', 'DB Meter (Information only, excluded from energy aggregation)')}>
+                                                        DB · INFO
+                                                    </span>
+                                                )}
                                             </td>
                                             <td style={{ padding: '14px 8px' }}>
                                                 <div style={{ fontWeight: 600 }}>{m.meter_name || '—'}</div>
@@ -1679,7 +1773,7 @@ const RealtimePage: React.FC = () => {
                                                 {m.hz > 0 ? m.hz.toFixed(1) : '0.0'}
                                             </td>
                                             <td style={{ padding: '14px 8px', fontWeight: 600 }}>
-                                                {m.import_kwhr > 0 ? m.import_kwhr.toLocaleString([], { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '0.0'}
+                                                {m.import_kwhr > 0 ? m.import_kwhr.toLocaleString([], { minimumFractionDigits: 3, maximumFractionDigits: 3 }) : '0.000'}
                                             </td>
                                             <td style={{ padding: '14px 8px', fontSize: '11px', whiteSpace: 'nowrap' }}>
                                                 {(() => {
@@ -1687,17 +1781,21 @@ const RealtimePage: React.FC = () => {
                                                     const fullTimeStr = formatDeviceTime(m.device_datetime || m.received_at, 'full');
                                                     const nonZeroTimeStr = formatDeviceTime(m.last_nonzero_datetime || m.last_nonzero_received_at, 'auto');
                                                     const fullNonZeroTimeStr = formatDeviceTime(m.last_nonzero_datetime || m.last_nonzero_received_at, 'full');
+                                                    const effectiveTimeStr = timeStr !== '—' ? timeStr : nonZeroTimeStr;
+                                                    const effectiveFullStr = fullTimeStr !== '—' ? fullTimeStr : fullNonZeroTimeStr;
 
                                                     if (status === 'zero') {
                                                         const hasNonZero = nonZeroTimeStr !== '—';
+                                                        const displayTime = hasNonZero ? nonZeroTimeStr : (timeStr !== '—' ? timeStr : '—');
+                                                        const displayFull = hasNonZero ? fullNonZeroTimeStr : (fullTimeStr !== '—' ? fullTimeStr : '');
                                                         return (
                                                             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                                                                 <span
-                                                                    title={`${t('เวลาล่าสุดที่ได้รับข้อมูลที่ไม่ใช่ค่าศูนย์', 'Last non-zero reading timestamp')}: ${hasNonZero ? fullNonZeroTimeStr : t('ไม่มีข้อมูลที่ไม่ใช่ศูนย์ก่อนหน้า', 'No prior non-zero reading')}`}
+                                                                    title={`${t('เวลาล่าสุดที่ได้รับข้อมูลที่ไม่ใช่ค่าศูนย์', 'Last non-zero reading timestamp')}: ${displayFull || t('ไม่มีข้อมูลที่ไม่ใช่ศูนย์ก่อนหน้า', 'No prior non-zero reading')}`}
                                                                     style={{ color: '#F59E0B', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 }}
                                                                 >
                                                                     <Clock size={11} />
-                                                                    {hasNonZero ? nonZeroTimeStr : '—'}
+                                                                    {displayTime}
                                                                 </span>
                                                                 {hasNonZero && timeStr !== '—' && timeStr !== nonZeroTimeStr && (
                                                                     <span style={{ fontSize: '9.5px', color: C.sub, opacity: 0.8 }} title={`${t('เวลาที่ได้รับข้อมูลล่าสุด (ค่า 0)', 'Latest 0 packet timestamp')}: ${fullTimeStr}`}>
@@ -1708,19 +1806,20 @@ const RealtimePage: React.FC = () => {
                                                         );
                                                     }
 
-                                                    if (timeStr === '—') {
-                                                        return <span style={{ color: C.sub, opacity: 0.6 }}>--:--:--</span>;
-                                                    }
                                                     if (status === 'offline') {
                                                         return (
                                                             <span
-                                                                title={`${t('เวลาล่าสุดที่ได้รับข้อมูลก่อนขาดการติดต่อ', 'Last received reading timestamp before disconnection')}: ${fullTimeStr}`}
+                                                                title={`${t('เวลาล่าสุดที่ได้รับข้อมูลก่อนขาดการติดต่อ', 'Last received reading timestamp before disconnection')}: ${effectiveFullStr}`}
                                                                 style={{ color: '#EF4444', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 }}
                                                             >
                                                                 <Clock size={11} />
-                                                                {timeStr}
+                                                                {effectiveTimeStr !== '—' ? effectiveTimeStr : '--:--:--'}
                                                             </span>
                                                         );
+                                                    }
+
+                                                    if (effectiveTimeStr === '—') {
+                                                        return <span style={{ color: C.sub, opacity: 0.6 }}>--:--:--</span>;
                                                     }
                                                     if (status === 'inactive') {
                                                         return (
@@ -1730,7 +1829,8 @@ const RealtimePage: React.FC = () => {
                                                         );
                                                     }
                                                     return (
-                                                        <span style={{ color: C.ink, fontWeight: 500 }} title={fullTimeStr}>
+                                                        <span style={{ color: C.ink, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }} title={fullTimeStr}>
+                                                            <Clock size={11} style={{ opacity: 0.6 }} />
                                                             {timeStr}
                                                         </span>
                                                     );
@@ -1857,15 +1957,15 @@ const RealtimePage: React.FC = () => {
                             )}
                             {(() => {
                                 const selStatus = getMeterRealtimeStatus(selectedMeter, now);
+                                const nonZeroTime = formatDeviceTime(selectedMeter.last_nonzero_datetime || selectedMeter.last_nonzero_received_at, 'full');
+                                const latestTime = formatDeviceTime(selectedMeter.device_datetime || selectedMeter.received_at, 'full');
                                 if (selStatus === 'zero') {
-                                    const nonZeroTime = formatDeviceTime(selectedMeter.last_nonzero_datetime || selectedMeter.last_nonzero_received_at, 'full');
-                                    const latestTime = formatDeviceTime(selectedMeter.device_datetime || selectedMeter.received_at, 'full');
                                     return (
                                         <div style={{ fontFamily: MONO, fontSize: 10, color: '#F59E0B', marginLeft: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
                                             <span title={t('เวลาล่าสุดที่ได้รับข้อมูลที่ไม่ใช่ค่าศูนย์', 'Last non-zero reading timestamp')}>
-                                                🕐 {t('ค่าก่อนหน้า', 'Last reading')}: {nonZeroTime !== '—' ? nonZeroTime : t('ไม่มีประวัติข้อมูล', 'No history')}
+                                                🕐 {t('ค่าก่อนหน้า', 'Last reading')}: {nonZeroTime !== '—' ? nonZeroTime : latestTime !== '—' ? latestTime : t('ไม่มีประวัติข้อมูล', 'No history')}
                                             </span>
-                                            {latestTime !== '—' && (
+                                            {latestTime !== '—' && latestTime !== nonZeroTime && (
                                                 <span style={{ fontSize: '9px', color: C.sub }}>
                                                     ({t('ข้อมูล 0 ล่าสุด', 'Latest 0 packet')}: {latestTime})
                                                 </span>
@@ -1874,8 +1974,8 @@ const RealtimePage: React.FC = () => {
                                     );
                                 }
                                 return (
-                                    <div style={{ fontFamily: MONO, fontSize: 10, color: C.sub, marginLeft: 'auto' }}>
-                                        🕐 {formatDeviceTime(selectedMeter.device_datetime || selectedMeter.received_at, 'full')}
+                                    <div style={{ fontFamily: MONO, fontSize: 10, color: selStatus === 'offline' ? '#EF4444' : selStatus === 'online' ? C.ink : C.sub, marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+                                        🕐 {latestTime !== '—' ? latestTime : nonZeroTime !== '—' ? nonZeroTime : '—'}
                                     </div>
                                 );
                             })()}

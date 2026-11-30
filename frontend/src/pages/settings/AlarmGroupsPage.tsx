@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { alarmsApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 interface GroupForm {
     groupName: string;
@@ -16,6 +17,7 @@ const emptyForm: GroupForm = { groupName: '', email: '', telegramToken: '', tele
 
 const AlarmGroupsPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -114,7 +116,7 @@ const AlarmGroupsPage: React.FC = () => {
             await alarmsApi.testGroup(row.alarm_group_id);
             setSuccessMsg(t(`ส่งข้อความทดสอบไปยัง "${row.group_name}" สำเร็จ! ตรวจสอบใน Telegram`, `Test message sent to "${row.group_name}"! Check Telegram`));
         } catch (err: any) {
-            alert(err.response?.data?.message || t('ส่งข้อความทดสอบไม่สำเร็จ', 'Test message failed'));
+            notify(err.response?.data?.message || t('ส่งข้อความทดสอบไม่สำเร็จ', 'Test message failed'));
         }
         setTestingId(null);
     };
@@ -125,7 +127,7 @@ const AlarmGroupsPage: React.FC = () => {
             await alarmsApi.testGroupEmail(row.alarm_group_id);
             setSuccessMsg(t(`ส่ง Email ทดสอบไปยัง "${row.email}" สำเร็จ!`, `Test email sent to "${row.email}"!`));
         } catch (err: any) {
-            alert(err.response?.data?.message || t('ส่ง Email ทดสอบไม่สำเร็จ', 'Test email failed'));
+            notify(err.response?.data?.message || t('ส่ง Email ทดสอบไม่สำเร็จ', 'Test email failed'));
         }
         setTestingEmailId(null);
     };
@@ -139,7 +141,7 @@ const AlarmGroupsPage: React.FC = () => {
             await alarmsApi.deleteGroup(deleteTarget.alarm_group_id);
             setSuccessMsg(t('ลบกลุ่มการแจ้งเตือนสำเร็จ!', 'Deleted alarm group successfully!'));
             setShowDelete(false); setDeleteTarget(null); fetchData();
-        } catch (err: any) { alert(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
+        } catch (err: any) { notify(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
         setDeleting(false);
     };
 

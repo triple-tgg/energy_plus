@@ -8,6 +8,7 @@ import { exportReport, fetchAllReportRows, type ReportExportFormat } from '../..
 import { LayoutGrid } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", monospace';
 const today = new Intl.DateTimeFormat('en-CA', {
@@ -28,6 +29,7 @@ const THEMES = {
 const HistoryReportPage: React.FC = () => {
     const { theme } = useTheme();
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const C = THEMES[theme];
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
@@ -92,13 +94,13 @@ const HistoryReportPage: React.FC = () => {
             }));
             exportReport(exportRows, `history_daily_${today}`, 'Daily History Report', format);
         } catch (err) {
-            alert(t('การส่งออกข้อมูลล้มเหลว', 'Export failed'));
+            notify(t('การส่งออกข้อมูลล้มเหลว', 'Export failed'));
         } finally { setExporting(false); }
     };
 
     const numCol = (key: string, title: string, digits = 2) => ({
         key, title,
-        render: (v: number) => v != null ? Number(v).toLocaleString(t('th-TH', 'en-US'), { maximumFractionDigits: digits }) : '—',
+        render: (v: number) => v != null ? Number(v).toLocaleString(t('th-TH', 'en-US'), { minimumFractionDigits: digits, maximumFractionDigits: digits }) : '—',
     });
 
     const columns = [
@@ -108,8 +110,8 @@ const HistoryReportPage: React.FC = () => {
         },
         { key: 'meter_code', title: t('รหัสมิเตอร์', 'Meter Code') },
         { key: 'meter_name', title: t('ชื่อมิเตอร์', 'Meter Name') },
-        numCol('kwh_used', t('หน่วยที่ใช้ (kWh)', 'Daily Used (kWh)')),
-        numCol('kwh', t('เลขสะสม (kWh)', 'Acc. kWh')),
+        numCol('kwh_used', t('หน่วยที่ใช้ (kWh)', 'Daily Used (kWh)'), 3),
+        numCol('kwh', t('เลขสะสม (kWh)', 'Acc. kWh'), 3),
         numCol('max_kw', t('Peak kW', 'Peak kW')),
         numCol('kw', t('Avg kW', 'Avg kW')),
         numCol('kva', 'Avg kVA'),

@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { alarmsApi, metersApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 import * as XLSX from 'xlsx';
 
 interface ConfigForm {
@@ -34,6 +35,7 @@ const emptyForm: ConfigForm = {
 
 const AlarmConfigsPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify, confirm } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -154,7 +156,7 @@ const AlarmConfigsPage: React.FC = () => {
             await alarmsApi.deleteConfig(deleteTarget.alarm_config_id);
             setSuccessMsg(t('ลบการตั้งค่าการแจ้งเตือนสำเร็จ!', 'Deleted alarm configuration successfully!'));
             setShowDelete(false); setDeleteTarget(null); fetchData();
-        } catch (err: any) { alert(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
+        } catch (err: any) { notify(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
         setDeleting(false);
     };
 
@@ -317,17 +319,17 @@ const AlarmConfigsPage: React.FC = () => {
             const rows = (XLSX.utils.sheet_to_json(sheet, { defval: '' }) as any[])
                 .filter((row: any) => String(row.meterCode || '').trim());
             if (!rows.length) {
-                alert(t('ไม่พบข้อมูลสำหรับนำเข้าใน Sheet "Alarm Configs"', 'No import rows found in the "Alarm Configs" sheet'));
+                notify(t('ไม่พบข้อมูลสำหรับนำเข้าใน Sheet "Alarm Configs"', 'No import rows found in the "Alarm Configs" sheet'));
                 return;
             }
-            if (!window.confirm(t(`ยืนยันนำเข้า Alarm Settings จำนวน ${rows.length} รายการ?`, `Import ${rows.length} alarm configurations?`))) return;
+            if (!(await confirm(t(`ยืนยันนำเข้า Alarm Settings จำนวน ${rows.length} รายการ?`, `Import ${rows.length} alarm configurations?`)))) return;
             setImporting(true);
             const response = await alarmsApi.importConfigs(rows);
             setImportResult(response.data.data);
             setPage(1);
             await fetchData();
         } catch (error: any) {
-            alert(error.response?.data?.message || t('นำเข้า Alarm Settings ไม่สำเร็จ', 'Alarm settings import failed'));
+            notify(error.response?.data?.message || t('นำเข้า Alarm Settings ไม่สำเร็จ', 'Alarm settings import failed'));
         } finally { setImporting(false); }
     };
 

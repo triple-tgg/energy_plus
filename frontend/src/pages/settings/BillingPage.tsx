@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { billingApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { Zap, Clock, Coins, Info } from 'lucide-react';
 
@@ -62,6 +63,7 @@ const emptyTouForm: TouBillingForm = {
 
 const BillingPage: React.FC = () => {
     const { t, language } = useLanguage();
+    const { notify } = useDialog();
     const { theme } = useTheme();
     const [activeTab, setActiveTab] = useState<'general' | 'tou'>('tou');
 
@@ -279,7 +281,7 @@ const BillingPage: React.FC = () => {
             setShowDelete(false);
             setDeleteTarget(null);
         } catch (err: any) {
-            alert(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed'));
+            notify(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed'));
         }
         setDeleting(false);
     };

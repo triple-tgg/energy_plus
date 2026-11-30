@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { LanguageProvider } from './contexts/LanguageContext';
+import { DialogProvider } from './contexts/DialogContext';
 import MainLayout from './components/layout/MainLayout';
 import ProtectedRoute from './components/layout/ProtectedRoute';
 import LoginPage from './pages/auth/LoginPage';
@@ -65,7 +66,8 @@ const App: React.FC = () => {
         <BrowserRouter>
             <ThemeProvider>
                 <LanguageProvider>
-                    <AuthProvider>
+                    <DialogProvider>
+                        <AuthProvider>
                         <Routes>
                             <Route path="/login" element={<LoginPage />} />
                             <Route element={<MainLayout />}>
@@ -124,7 +126,8 @@ const App: React.FC = () => {
                                 <Route path="/" element={<Navigate to="/dashboard/zone" replace />} />
                             </Route>
                         </Routes>
-                    </AuthProvider>
+                        </AuthProvider>
+                    </DialogProvider>
                 </LanguageProvider>
             </ThemeProvider>
         </BrowserRouter>

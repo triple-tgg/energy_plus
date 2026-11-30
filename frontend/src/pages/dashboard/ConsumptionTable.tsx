@@ -8,6 +8,7 @@ import { exportReport, fetchAllReportRows, type ReportExportFormat } from '../..
 import { LayoutGrid } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", monospace';
 const today = new Intl.DateTimeFormat('en-CA', {
@@ -28,6 +29,7 @@ const THEMES = {
 const ConsumptionTable: React.FC = () => {
     const { theme } = useTheme();
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const C = THEMES[theme];
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
@@ -83,13 +85,13 @@ const ConsumptionTable: React.FC = () => {
                 [t('อาคาร', 'Building')]: row.building_name,
                 [t('โซน', 'Zone')]: row.zone_name,
                 [t('วันที่', 'Date')]: row.date,
-                KWh: row.kwh,
-                [t('การใช้ไฟ (kWh)', 'Consumption (kWh)')]: row.consumption,
+                KWh: Number(row.kwh != null ? row.kwh : 0),
+                [t('การใช้ไฟ (kWh)', 'Consumption (kWh)')]: Number(row.consumption != null ? row.consumption : 0),
             }));
             exportReport(exportRows, `consumption_${today}`, 'Consumption', format);
         } catch (err) {
             console.error(err);
-            alert(t('การส่งออกข้อมูลล้มเหลว', 'Export failed'));
+            notify(t('การส่งออกข้อมูลล้มเหลว', 'Export failed'));
         } finally { setExporting(false); }
     };
 
@@ -104,11 +106,11 @@ const ConsumptionTable: React.FC = () => {
         },
         {
             key: 'kwh', title: 'KWh',
-            render: (v: number) => v != null ? <strong>{Number(v).toLocaleString(t('th-TH', 'en-US'), { maximumFractionDigits: 2 })}</strong> : '—',
+            render: (v: number) => v != null ? <strong>{Number(v).toLocaleString(t('th-TH', 'en-US'), { minimumFractionDigits: 3, maximumFractionDigits: 3 })}</strong> : '—',
         },
         {
             key: 'consumption', title: t('การใช้ไฟ (kWh)', 'Consumption (kWh)'),
-            render: (v: number) => v != null ? Number(v).toLocaleString(t('th-TH', 'en-US'), { maximumFractionDigits: 2 }) : '—',
+            render: (v: number) => v != null ? Number(v).toLocaleString(t('th-TH', 'en-US'), { minimumFractionDigits: 3, maximumFractionDigits: 3 }) : '—',
         },
     ];
 

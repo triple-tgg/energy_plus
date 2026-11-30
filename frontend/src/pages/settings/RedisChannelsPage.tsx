@@ -6,6 +6,7 @@ import {
 import { redisDiscoveryApi } from '../../api/client';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 import { useAuth } from '../../contexts/AuthContext';
 
 /* ─────────────────────────── theme ─────────────────────────── */
@@ -58,6 +59,7 @@ const REFRESH_MS = 30_000;
 const RedisChannelsPage: React.FC = () => {
     const { theme } = useTheme();
     const { t } = useLanguage();
+    const { confirm } = useDialog();
     const { user } = useAuth() as any;
     const C = THEMES[theme];
     const isAdmin = user?.role === 'admin';
@@ -151,10 +153,10 @@ const RedisChannelsPage: React.FC = () => {
     };
 
     const doUnlink = async (g: Group, m: MeterRef) => {
-        if (!window.confirm(t(
+        if (!(await confirm(t(
             `ยกเลิกการผูก ${g.baseChannel} กับมิเตอร์ ${m.meterCode || m.meterId}?\nระบบจะหยุดบันทึกข้อมูลของ channel นี้ (meter.site_el จะถูกล้าง)`,
             `Unlink ${g.baseChannel} from meter ${m.meterCode || m.meterId}?\nIngest for this channel stops (meter.site_el is cleared).`,
-        ))) return;
+        ), { destructive: true }))) return;
         setBusy(g.baseChannel);
         try {
             await redisDiscoveryApi.unlink(m.meterId);

@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { metersApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 import { useTheme } from '../../contexts/ThemeContext';
 
 /** Predefined icon options for meter types */
@@ -38,6 +39,7 @@ const emptyForm: TypeForm = { meterTypeName: '', iconName: '', isActive: true };
 
 const MeterTypesPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const { theme } = useTheme();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
@@ -126,7 +128,7 @@ const MeterTypesPage: React.FC = () => {
             setShowDelete(false); setDeleteTarget(null);
             fetchData();
         } catch (err: any) {
-            alert(err.response?.data?.message || t('ลบล้มเหลว', 'Failed to delete'));
+            notify(err.response?.data?.message || t('ลบล้มเหลว', 'Failed to delete'));
         }
         setDeleting(false);
     };

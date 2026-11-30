@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { sitesApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 import { useAuth } from '../../contexts/AuthContext';
 
 interface BuildingForm {
@@ -17,6 +18,7 @@ const emptyForm: BuildingForm = { buildingName: '', buildingNameTh: '', building
 
 const BuildingsPage: React.FC = () => {
     const { t, language } = useLanguage();
+    const { notify } = useDialog();
     const { user } = useAuth();
     const canManage = user?.role === 'admin';
 
@@ -163,7 +165,7 @@ const BuildingsPage: React.FC = () => {
             setDeleteTarget(null);
             fetchData();
         } catch (err: any) {
-            alert(err.response?.data?.message || t('ลบอาคารล้มเหลว', 'Failed to delete building'));
+            notify(err.response?.data?.message || t('ลบอาคารล้มเหลว', 'Failed to delete building'));
         }
         setDeleting(false);
     };

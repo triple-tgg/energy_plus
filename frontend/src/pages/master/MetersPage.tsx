@@ -4,8 +4,10 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { metersApi, sitesApi, licenseApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
+import { AlertTriangle, History, AlertCircle, Info, CheckCircle2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", monospace';
@@ -92,6 +94,7 @@ const MetersPage: React.FC = () => {
     const { user } = useAuth();
     const navigate = useNavigate();
     const { t, language } = useLanguage();
+    const { notify, confirm } = useDialog();
     const { theme } = useTheme();
     const C = THEMES[theme];
     const [data, setData] = useState<any[]>([]);
@@ -129,6 +132,8 @@ const MetersPage: React.FC = () => {
     const [manualValue, setManualValue] = useState('');
     const [manualSaving, setManualSaving] = useState(false);
     const [manualError, setManualError] = useState('');
+    const [recentReadings, setRecentReadings] = useState<any[]>([]);
+    const [loadingRecent, setLoadingRecent] = useState(false);
 
     // QR Code modal states
     const [showQrModal, setShowQrModal] = useState(false);
@@ -136,12 +141,14 @@ const MetersPage: React.FC = () => {
 
     // Filter states (temp selections)
     const [tempMeterTypeId, setTempMeterTypeId] = useState('');
+    const [tempMeterSubTypeId, setTempMeterSubTypeId] = useState('');
     const [tempSiteId, setTempSiteId] = useState('');
     const [tempBuildingId, setTempBuildingId] = useState('');
     const [tempZoneId, setTempZoneId] = useState('');
 
     // Applied filter states
     const [filterMeterTypeId, setFilterMeterTypeId] = useState('');
+    const [filterMeterSubTypeId, setFilterMeterSubTypeId] = useState('');
     const [filterSiteId, setFilterSiteId] = useState('');
     const [filterBuildingId, setFilterBuildingId] = useState('');
     const [filterZoneId, setFilterZoneId] = useState('');
@@ -181,6 +188,7 @@ const MetersPage: React.FC = () => {
         try {
             const params: any = { page, limit };
             if (filterMeterTypeId) params.meterTypeId = filterMeterTypeId;
+            if (filterMeterSubTypeId) params.meterSubTypeId = filterMeterSubTypeId;
             if (filterSiteId) params.siteId = filterSiteId;
             if (filterBuildingId) params.buildingId = filterBuildingId;
             if (filterZoneId) params.zoneId = filterZoneId;
@@ -190,7 +198,7 @@ const MetersPage: React.FC = () => {
             setTotal(res.data.pagination?.total || 0);
         } catch (err) { console.error(err); }
         setLoading(false);
-    }, [page, limit, filterMeterTypeId, filterSiteId, filterBuildingId, filterZoneId, search]);
+    }, [page, limit, filterMeterTypeId, filterMeterSubTypeId, filterSiteId, filterBuildingId, filterZoneId, search]);
 
     const fetchLookups = useCallback(async () => {
         try {
@@ -268,7 +276,7 @@ const MetersPage: React.FC = () => {
 
     const handleCreate = () => {
         if (isQuotaFull) {
-            alert(t(
+            notify(t(
                 `⚠️ ไม่สามารถเพิ่มมิเตอร์ได้ เนื่องจากครบโควตา License แล้ว (${licenseStatus?.usedMeters}/${licenseStatus?.maxMeters} ตัว)\n\nกรุณาติดต่อผู้ดูแลระบบ หรือไปที่เมนู Settings > License เพื่ออัปเกรด License Key`,
                 `⚠️ Cannot add meter: License quota limit reached (${licenseStatus?.usedMeters}/${licenseStatus?.maxMeters} meters).\n\nPlease go to "Settings > License" to upgrade your License Key.`
             ));
@@ -355,17 +363,35 @@ const MetersPage: React.FC = () => {
             await metersApi.delete(deleteTarget.meter_id);
             setSuccessMsg(t('ลบมิเตอร์สำเร็จ!', 'Meter deleted successfully!'));
             setShowDelete(false); setDeleteTarget(null); fetchData();
-        } catch (err: any) { alert(err.response?.data?.message || t('ลบมิเตอร์ล้มเหลว', 'Failed to delete meter')); }
+        } catch (err: any) { notify(err.response?.data?.message || t('ลบมิเตอร์ล้มเหลว', 'Failed to delete meter')); }
         setDeleting(false);
+    };
+
+    const loadRecentReadings = async (meterId: number) => {
+        setLoadingRecent(true);
+        try {
+            const res = await metersApi.getRecentReadings(meterId, 6);
+            setRecentReadings(res.data.data || []);
+        } catch (err) {
+            console.error('Failed to load recent readings:', err);
+            setRecentReadings([]);
+        } finally {
+            setLoadingRecent(false);
+        }
     };
 
     const handleOpenManualModal = (row: any) => {
         setSelectedMeterForManual(row);
         const todayStr = new Date().toLocaleDateString('en-CA');
         setManualDateKeep(todayStr);
-        setManualValue('0');
+        setManualValue('');
         setManualError('');
         setShowManualModal(true);
+        if (row?.meter_id) {
+            loadRecentReadings(row.meter_id);
+        } else {
+            setRecentReadings([]);
+        }
     };
 
     const handleOpenQrModal = (row: any) => {
@@ -386,13 +412,13 @@ const MetersPage: React.FC = () => {
             const allMeters = res.data.data || [];
 
             if (allMeters.length === 0) {
-                alert(t('ไม่มีข้อมูลมิเตอร์', 'No meter data found'));
+                notify(t('ไม่มีข้อมูลมิเตอร์', 'No meter data found'));
                 return;
             }
 
             const printWindow = window.open('', '_blank');
             if (!printWindow) {
-                alert(t('กรุณาอนุญาตให้แสดงหน้าต่างป๊อปอัพ', 'Please allow popups for this site'));
+                notify(t('กรุณาอนุญาตให้แสดงหน้าต่างป๊อปอัพ', 'Please allow popups for this site'));
                 return;
             }
 
@@ -503,13 +529,14 @@ const MetersPage: React.FC = () => {
             printWindow.document.close();
         } catch (err) {
             console.error('Failed to print QR codes:', err);
-            alert(t('ไม่สามารถดึงข้อมูลเพื่อพิมพ์ QR Code ได้', 'Failed to fetch QR codes'));
+            notify(t('ไม่สามารถดึงข้อมูลเพื่อพิมพ์ QR Code ได้', 'Failed to fetch QR codes'));
         }
         setLoading(false);
     };
 
     const handleShowData = () => {
         setFilterMeterTypeId(tempMeterTypeId);
+        setFilterMeterSubTypeId(tempMeterSubTypeId);
         setFilterSiteId(tempSiteId);
         setFilterBuildingId(tempBuildingId);
         setFilterZoneId(tempZoneId);
@@ -530,7 +557,7 @@ const MetersPage: React.FC = () => {
             setShowManualModal(true);
         } catch (err) {
             console.error(err);
-            alert(t('ไม่สามารถโหลดข้อมูลมิเตอร์ได้', 'Failed to load meters'));
+            notify(t('ไม่สามารถโหลดข้อมูลมิเตอร์ได้', 'Failed to load meters'));
         }
         setSaving(false);
     };
@@ -542,8 +569,42 @@ const MetersPage: React.FC = () => {
             return;
         }
         if (manualValue.trim() === '') {
-            setManualError(t('กรุณากรอกค่าพลังงาน', 'Reading Value is required'));
+            setManualError(t('กรุณากรอกค่าพลังงาน/ค่าวัด', 'Reading Value is required'));
             return;
+        }
+
+        // Validate max 3 decimal places
+        const parts = manualValue.trim().split('.');
+        if (parts.length > 1 && parts[1].length > 3) {
+            setManualError(t('กรุณากรอกทศนิยมไม่เกิน 3 ตำแหน่งตามหน้ามิเตอร์จริง ห้ามปัดเศษ', 'Please enter at most 3 decimal places as read from the meter. Do NOT round.'));
+            return;
+        }
+
+        const numVal = parseFloat(manualValue);
+        if (isNaN(numVal) || numVal < 0) {
+            setManualError(t('กรุณากรอกค่าตัวเลขที่ถูกต้อง (ไม่ติดลบ)', 'Please enter a valid non-negative number'));
+            return;
+        }
+
+        // Check if value is less than previous reading
+        const latestRecorded = recentReadings[0]?.value != null ? Number(recentReadings[0].value) : null;
+        if (latestRecorded !== null) {
+            const diff = numVal - latestRecorded;
+            if (diff < 0 && diff >= -0.005) {
+                const confirmMsg = language === 'th'
+                    ? `⚠️ ค่าที่ป้อน (${numVal.toFixed(3)}) น้อยกว่าค่าบันทึกก่อนหน้า (${latestRecorded.toFixed(3)}) เล็กน้อย (${diff.toFixed(3)})\n\nอาจเกิดจากการปัดเศษ หากไม่มีการใช้ไฟหรือน้ำ แนะนำให้คีย์ค่าเท่ากับเดือนก่อนหน้า (${latestRecorded.toFixed(3)}) เพื่อป้องกันความผิดพลาดจากการลบค่า MAX\n\nต้องการยืนยันบันทึกค่านี้ใช่หรือไม่?`
+                    : `⚠️ Entered value (${numVal.toFixed(3)}) is slightly less than previous reading (${latestRecorded.toFixed(3)}) by ${diff.toFixed(3)}.\n\nAre you sure you want to save?`;
+                if (!(await confirm(confirmMsg))) {
+                    return;
+                }
+            } else if (diff < -0.005) {
+                const confirmMsg = language === 'th'
+                    ? `🔄 ตรวจพบเลขมิเตอร์ (${numVal.toFixed(3)}) น้อยกว่าครั้งก่อนหน้า (${latestRecorded.toFixed(3)})\n\nเป็นการครบรอบมิเตอร์ (Rollover) หรือไม่?\nหากไม่ใช่ กรุณาตรวจสอบเลขหน้าปัดอีกครั้ง\n\nต้องการยืนยันบันทึกใช่หรือไม่?`
+                    : `🔄 Entered reading (${numVal.toFixed(3)}) is less than previous (${latestRecorded.toFixed(3)}). Is this a meter rollover?\n\nConfirm to proceed?`;
+                if (!(await confirm(confirmMsg))) {
+                    return;
+                }
+            }
         }
         
         setManualSaving(true);
@@ -555,10 +616,12 @@ const MetersPage: React.FC = () => {
 
             await metersApi.addManualReading(selectedMeterForManual.meter_id, {
                 dateKeep: isoDateTime,
-                value: parseFloat(manualValue),
+                value: numVal,
             });
             setSuccessMsg(t('บันทึกข้อมูลสำเร็จ!', 'Data saved successfully!'));
             setShowManualModal(false);
+            setSelectedMeterForManual(null);
+            setRecentReadings([]);
         } catch (err: any) {
             setManualError(err.response?.data?.message || t('บันทึกข้อมูลล้มเหลว', 'Failed to save data'));
         }
@@ -732,7 +795,7 @@ const MetersPage: React.FC = () => {
                 const parsed = parseSheetData(sheet);
 
                 if (parsed.length === 0) {
-                    alert(t('ไม่พบข้อมูลมิเตอร์ใน Sheet นี้ กรุณาเลือก Sheet ที่ต้องการ', 'No meter data found in this sheet. Please select a sheet.'));
+                    notify(t('ไม่พบข้อมูลมิเตอร์ใน Sheet นี้ กรุณาเลือก Sheet ที่ต้องการ', 'No meter data found in this sheet. Please select a sheet.'));
                 }
 
                 setParsedMeters(parsed);
@@ -740,7 +803,7 @@ const MetersPage: React.FC = () => {
                 setShowImportPreview(true);
             } catch (err) {
                 console.error(err);
-                alert(t('ไม่สามารถอ่านไฟล์ Excel ได้', 'Failed to read Excel file'));
+                notify(t('ไม่สามารถอ่านไฟล์ Excel ได้', 'Failed to read Excel file'));
             }
         };
         reader.readAsArrayBuffer(file);
@@ -773,7 +836,7 @@ const MetersPage: React.FC = () => {
             fetchData();
             fetchLookups();
         } catch (err: any) {
-            alert(err.response?.data?.message || t('นำเข้าข้อมูลล้มเหลว', 'Import failed'));
+            notify(err.response?.data?.message || t('นำเข้าข้อมูลล้มเหลว', 'Import failed'));
         }
         setImporting(false);
     };
@@ -814,7 +877,39 @@ const MetersPage: React.FC = () => {
             render: (_: any, row: any) => (language === 'en' ? (row.building_name_en || row.building_name) : (row.building_name_th || row.building_name)) || '—',
         },
         { key: 'zone_name', title: t('โซน', 'Zone') },
-        { key: 'meter_type_name', title: t('ประเภท', 'Type'), render: (_: any, row: any) => row.sub_type_name ? `${row.meter_type_name} / ${row.sub_type_name}` : (row.meter_type_name || '—') },
+        { key: 'meter_type_name', title: t('ประเภท', 'Type'), render: (_: any, row: any) => row.meter_type_name || '—' },
+        {
+            key: 'sub_type_name',
+            title: t('ประเภทย่อย', 'Sub Type'),
+            render: (_: any, row: any) => {
+                const st = String(row.sub_type_name || '').trim();
+                if (!st) return '—';
+                const upper = st.toUpperCase();
+                const isMdb = upper.includes('MDB');
+                const isDb = upper === 'DB' || upper.startsWith('DB ') || upper.startsWith('DB-');
+                const bg = isMdb ? '#ffedd5' : isDb ? '#dcfce7' : '#fef9c3';
+                const fg = isMdb ? '#c2410c' : isDb ? '#15803d' : '#854d0e';
+                const border = isMdb ? '#fdba74' : isDb ? '#86efac' : '#fde047';
+                return (
+                    <span
+                        title={isDb ? t('มิเตอร์ DB (ตู้กระจายไฟย่อย) จะไม่ถูกนับรวมกำลังไฟซ้ำซ้อนระหว่าง MDB กับ ELE, kWh', 'DB Meter (Sub-main) is excluded from total power aggregation between MDB and ELE/kWh') : undefined}
+                        style={{
+                            fontFamily: MONO,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            padding: '2px 7px',
+                            borderRadius: 4,
+                            background: bg,
+                            color: fg,
+                            border: `1px solid ${border}`,
+                            display: 'inline-block',
+                        }}
+                    >
+                        {st}
+                    </span>
+                );
+            },
+        },
         {
             key: 'meter_brand_name', title: t('รุ่น', 'Model'),
             render: (v: string) => v ? <span className="badge badge-info">{v}</span> : '—',
@@ -968,10 +1063,27 @@ const MetersPage: React.FC = () => {
                     <select
                         style={{ fontFamily: MONO, fontSize: '12px', padding: '5px 8px', background: C.panel, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 0, minWidth: 120 }}
                         value={tempMeterTypeId}
-                        onChange={e => setTempMeterTypeId(e.target.value)}
+                        onChange={e => { setTempMeterTypeId(e.target.value); setTempMeterSubTypeId(''); }}
                     >
                         <option value="">— {t('ทั้งหมด', 'ALL')} —</option>
                         {types.map(t => <option key={t.meter_type_id} value={t.meter_type_id}>{t.meter_type_name}</option>)}
+                    </select>
+
+                    <label style={{ fontFamily: MONO, fontWeight: 700, fontSize: '10.5px', color: C.sub, letterSpacing: '0.5px', textTransform: 'uppercase', marginLeft: 4 }}>{t('ประเภทย่อย', 'SUB TYPE')}</label>
+                    <select
+                        style={{ fontFamily: MONO, fontSize: '12px', padding: '5px 8px', background: C.panel, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 0, minWidth: 120 }}
+                        value={tempMeterSubTypeId}
+                        onChange={e => setTempMeterSubTypeId(e.target.value)}
+                    >
+                        <option value="">— {t('ทั้งหมด', 'ALL')} —</option>
+                        {(tempMeterTypeId
+                            ? (types.find((t: any) => t.meter_type_id === parseInt(tempMeterTypeId))?.sub_types || [])
+                            : types.flatMap((t: any) => (t.sub_types || []).map((st: any) => ({ ...st, parentName: t.meter_type_name })))
+                        ).map((st: any) => (
+                            <option key={st.meter_sub_type_id} value={st.meter_sub_type_id}>
+                                {tempMeterTypeId ? st.sub_type_name : `${st.parentName} — ${st.sub_type_name}`}
+                            </option>
+                        ))}
                     </select>
                 </div>
 
@@ -1091,7 +1203,7 @@ const MetersPage: React.FC = () => {
                                     ['Room Code', 'รหัสห้อง', 'Room Code', 'R-101, R-102, K-01'],
                                     ['Room Name', 'ชื่อห้อง', 'Room Name', 'Main Pump Room, Oven Area, Server Room'],
                                     ['Meter Group', 'กลุ่มมิเตอร์', 'Meter grouping', 'ส่วนกลาง, Tenant, Utilities, Production'],
-                                    ['Meter Type', 'ประเภทมิเตอร์', 'Supported Types: ELE, WAT, GAS, MDB, SOL, Humidity, Temperature', 'ELE (ไฟฟ้า), WAT (น้ำ), GAS, MDB, SOL'],
+                                    ['Meter Type', 'ประเภทมิเตอร์ / ประเภทย่อย', 'Supported Power Subtypes: MDB, DB, ELE, KWH (or WAT, GAS, SOL)', 'MDB (เมนหลัก), DB (ตู้กระจายไฟย่อย), ELE, KWH, WAT (น้ำ)'],
                                     ['Meter Code', 'รหัสมิเตอร์ (ต้องไม่ซ้ำกัน)', 'Unique Meter Code (Required)', 'MTR-001, MTR-002, WAT-001'],
                                     ['Meter Name', 'ชื่อมิเตอร์', 'Meter display name', 'Main Production Meter, Oven Meter 1'],
                                     ['Meter Model', 'ยี่ห้อและรุ่นมิเตอร์', 'Model Name (Auto-created if not exists)', 'MPR-45S, PM5110, SDM630, M4M 30'],
@@ -1194,15 +1306,48 @@ const MetersPage: React.FC = () => {
                         </select>
                     </div>
                     <div className="form-group">
-                        <label className="form-label">{t('ประเภทย่อย', 'Sub Type')}</label>
+                        <label className="form-label">{t('ประเภทย่อย (Meter Subtype)', 'Sub Type')}</label>
                         <select className="form-control" value={form.meterSubTypeId} onChange={e => setForm({ ...form, meterSubTypeId: e.target.value })}>
                             <option value="">— {t('เลือก', 'Select')} —</option>
-                            {(types.find((t: any) => t.meter_type_id === parseInt(form.meterTypeId))?.sub_types || []).map((st: any) => (
-                                <option key={st.meter_sub_type_id} value={st.meter_sub_type_id}>{st.sub_type_name}</option>
-                            ))}
+                            {(types.find((t: any) => t.meter_type_id === parseInt(form.meterTypeId))?.sub_types || []).map((st: any) => {
+                                const nameUpper = String(st.sub_type_name || '').trim().toUpperCase();
+                                const desc = nameUpper === 'MDB'
+                                    ? ` (${t('ตู้เมนหลัก Main MDB', 'Main MDB')})`
+                                    : nameUpper === 'DB'
+                                        ? ` (${t('ตู้กระจายไฟย่อย — ไม่นับรวมซ้ำกับ MDB / ELE, kWh', 'Sub-main DB — Excluded from sum')})`
+                                        : nameUpper === 'ELE'
+                                            ? ` (${t('มิเตอร์ไฟฟ้าปลายทาง Power Meter', 'End-user Power Meter')})`
+                                            : nameUpper === 'KWH'
+                                                ? ` (${t('มิเตอร์วัดหน่วยไฟฟ้าปลายทาง kWh Meter', 'End-user kWh Meter')})`
+                                                : '';
+                                return (
+                                    <option key={st.meter_sub_type_id} value={st.meter_sub_type_id}>
+                                        {st.sub_type_name}{desc}
+                                    </option>
+                                );
+                            })}
                         </select>
                     </div>
                 </div>
+                {(() => {
+                    const selectedSub = (types.find((t: any) => t.meter_type_id === parseInt(form.meterTypeId))?.sub_types || [])
+                        .find((st: any) => st.meter_sub_type_id === parseInt(form.meterSubTypeId));
+                    const subName = String(selectedSub?.sub_type_name || '').trim().toUpperCase();
+                    if (subName === 'DB' || subName.startsWith('DB ') || subName.startsWith('DB-')) {
+                        return (
+                            <div style={{ fontSize: 12, color: '#15803d', background: '#dcfce7', border: '1px solid #86efac', borderRadius: 4, padding: '7px 10px', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <Info size={14} style={{ flexShrink: 0 }} />
+                                <span>
+                                    {t(
+                                        'มิเตอร์ประเภทย่อย DB (Distribution Board) อยู่คั่นกลางระหว่าง MDB กับ ELE, kWh ระบบจะไม่นำค่าของ DB มานับรวมกำลังไฟ (kW) หรือหน่วยไฟฟ้า (kWh) ซ้ำซ้อน',
+                                        'DB (Distribution Board) meters sit between MDB and ELE/kWh and are excluded from total power/energy aggregation to prevent double-counting.'
+                                    )}
+                                </span>
+                            </div>
+                        );
+                    }
+                    return null;
+                })()}
 
                 <div className="form-row">
                     <div className="form-group">
@@ -1712,6 +1857,51 @@ const MetersPage: React.FC = () => {
                     </div>
                 </div>
 
+                {/* Historical Readings (Previous 3 Months) */}
+                {selectedMeterForManual && (
+                    <div style={{ marginBottom: 16 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                            <label className="form-label" style={{ fontWeight: 600, margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <History size={14} color={C.accent} />
+                                <span>{t('ประวัติการบันทึก 3 เดือนก่อนหน้า', 'Previous 3 Months History')}</span>
+                            </label>
+                            {loadingRecent && <span style={{ fontSize: 11, color: C.sub }}>{t('กำลังโหลด...', 'Loading...')}</span>}
+                        </div>
+                        {recentReadings.length === 0 ? (
+                            <div style={{ padding: '10px 14px', background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 6, fontSize: 12, color: C.sub, textAlign: 'center' }}>
+                                {loadingRecent ? t('กำลังโหลดข้อมูลประวัติ...', 'Loading history...') : t('ยังไม่มีประวัติการบันทึกก่อนหน้า', 'No previous history recorded')}
+                            </div>
+                        ) : (
+                            <div style={{ border: `1px solid ${C.line}`, borderRadius: 6, overflow: 'hidden' }}>
+                                <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse', fontFamily: MONO }}>
+                                    <thead>
+                                        <tr style={{ background: C.panel2, borderBottom: `1px solid ${C.line}`, color: C.sub }}>
+                                            <th style={{ padding: '6px 10px', textAlign: 'left' }}>{t('วันที่บันทึก', 'Date')}</th>
+                                            <th style={{ padding: '6px 10px', textAlign: 'right' }}>{t('เลขมิเตอร์ที่จด', 'Reading')}</th>
+                                            <th style={{ padding: '6px 10px', textAlign: 'right' }}>{t('หน่วยที่ใช้', 'Usage')}</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {recentReadings.slice(0, 3).map((r, idx) => (
+                                            <tr key={r.id || idx} style={{ borderBottom: idx < Math.min(recentReadings.length, 3) - 1 ? `1px solid ${C.line}` : 'none' }}>
+                                                <td style={{ padding: '6px 10px', color: C.ink }}>
+                                                    {r.date_keep ? new Date(r.date_keep).toLocaleDateString(language === 'th' ? 'th-TH' : 'en-US', { year: 'numeric', month: 'short', day: 'numeric' }) : '—'}
+                                                </td>
+                                                <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 600, color: C.ink }}>
+                                                    {Number(r.value || 0).toLocaleString(language === 'th' ? 'th-TH' : 'en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}
+                                                </td>
+                                                <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 600, color: r.diff != null && r.diff < 0 ? 'var(--danger, #ef4444)' : 'var(--success, #10b981)' }}>
+                                                    {r.diff != null ? `${r.diff > 0 ? '+' : ''}${Number(r.diff).toLocaleString(language === 'th' ? 'th-TH' : 'en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}` : '—'}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+                )}
+
                 <div className="form-group" style={{ marginBottom: 16 }}>
                     <label className="form-label" style={{ fontWeight: 600 }}>{t('วันที่ทำรายการ', 'Transaction Date')} <span style={{ color: 'var(--danger)' }}>*</span></label>
                     <input type="date" className="form-control" value={manualDateKeep} onChange={e => setManualDateKeep(e.target.value)} />
@@ -1727,13 +1917,55 @@ const MetersPage: React.FC = () => {
                     </label>
                     <input
                         type="number"
-                        step="any"
+                        step="0.001"
                         className="form-control"
-                        placeholder="0"
+                        placeholder="0.000"
                         value={manualValue}
                         onChange={e => setManualValue(e.target.value)}
                         autoFocus
                     />
+                    {/* Guidance note */}
+                    <div style={{ fontSize: 11, color: '#b45309', background: '#fef3c7', border: '1px solid #fde68a', borderRadius: 4, padding: '6px 10px', marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                        <span>{t('ให้คีย์ทศนิยม 3 ตำแหน่งที่เห็นจากหน้ามิเตอร์เท่านั้น ห้ามปัดเศษขึ้นหรือลง (เพราะมีผลกับการคำนวณมิเตอร์ครบรอบ MAX)', 'Enter up to 3 decimals exactly as shown on the meter. Do NOT round up or down.')}</span>
+                    </div>
+
+                    {/* Live Diff Preview */}
+                    {(() => {
+                        const prevVal = recentReadings[0]?.value != null ? Number(recentReadings[0].value) : null;
+                        const num = parseFloat(manualValue);
+                        if (prevVal === null || isNaN(num) || manualValue.trim() === '') return null;
+                        const diff = num - prevVal;
+                        
+                        if (diff > 0) {
+                            return (
+                                <div style={{ fontSize: 12, color: '#15803d', background: '#dcfce7', border: '1px solid #bbf7d0', borderRadius: 4, padding: '6px 10px', marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                    <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
+                                    <span>{t('ผลต่างรอบนี้', 'Current Usage')}: <strong>+{diff.toFixed(3)}</strong> (เลขก่อนหน้า: {prevVal.toFixed(3)})</span>
+                                </div>
+                            );
+                        } else if (diff === 0) {
+                            return (
+                                <div style={{ fontSize: 12, color: C.sub, background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 4, padding: '6px 10px', marginTop: 6 }}>
+                                    <span>{t('ผลต่างรอบนี้: 0.000 (ไม่มีการใช้พลังงาน/น้ำ ค่าเท่ากับครั้งก่อน)', 'Usage: 0.000 (No usage, equal to previous reading)')}</span>
+                                </div>
+                            );
+                        } else if (diff >= -0.005) {
+                            return (
+                                <div style={{ fontSize: 12, color: '#b91c1c', background: '#fee2e2', border: '1px solid #fecaca', borderRadius: 4, padding: '6px 10px', marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                    <AlertCircle size={14} style={{ flexShrink: 0 }} />
+                                    <span><strong>{t('คำเตือน', 'Warning')}:</strong> {t(`ค่าน้อยกว่าครั้งก่อนเล็กน้อย (${diff.toFixed(3)}) อาจเกิดจากการปัดเศษ หากไม่มีการใช้ ให้คีย์เท่ากับค่าเดิม (${prevVal.toFixed(3)})`, `Slightly less than previous (${diff.toFixed(3)}). If no usage, enter equal to previous (${prevVal.toFixed(3)}).`)}</span>
+                                </div>
+                            );
+                        } else {
+                            return (
+                                <div style={{ fontSize: 12, color: '#c2410c', background: '#ffedd5', border: '1px solid #fed7aa', borderRadius: 4, padding: '6px 10px', marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                    <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                                    <span><strong>{t('ตรวจพบเลขน้อยกว่าครั้งก่อน', 'Lower Reading Detected')}:</strong> {t(`ผลต่าง ${diff.toFixed(3)} (หากมิเตอร์ครบรอบ Rollover ระบบจะคำนวณตามสูตร MAX)`, `Diff: ${diff.toFixed(3)}. If rollover, MAX formula will be applied.`)}</span>
+                                </div>
+                            );
+                        }
+                    })()}
                 </div>
             </Modal>
 

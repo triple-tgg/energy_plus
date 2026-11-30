@@ -3,6 +3,7 @@ import DataTable from '../../components/ui/DataTable';
 import Modal from '../../components/ui/Modal';
 import { billingApi } from '../../api/client';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useDialog } from '../../contexts/DialogContext';
 
 interface DemandForm {
     displayName: string;
@@ -22,6 +23,7 @@ const emptyForm: DemandForm = {
 
 const DemandPage: React.FC = () => {
     const { t } = useLanguage();
+    const { notify } = useDialog();
     const [data, setData] = useState<any[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -104,7 +106,7 @@ const DemandPage: React.FC = () => {
             await billingApi.deleteDemandConfig(deleteTarget.config_id);
             setSuccessMsg(t('ลบการตั้งค่าดีมานด์สำเร็จ!', 'Deleted demand configuration successfully!'));
             setShowDelete(false); setDeleteTarget(null); fetchData();
-        } catch (err: any) { alert(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
+        } catch (err: any) { notify(err.response?.data?.message || t('ลบไม่สำเร็จ', 'Delete failed')); }
         setDeleting(false);
     };
 

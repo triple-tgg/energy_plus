@@ -193,8 +193,8 @@ export class ReportsService {
                 to_char((d.date_keep AT TIME ZONE 'Asia/Bangkok')::date, 'YYYY-MM-DD') AS timestamp,
                 to_char((d.date_keep AT TIME ZONE 'Asia/Bangkok')::date, 'YYYY-MM-DD') AS date,
                 m.meter_id, m.meter_code, m.meter_name,
-                ROUND(GREATEST(COALESCE(MAX(d.energy_kwh) - MIN(d.energy_kwh), 0), 0)::numeric, 2) AS kwh_used,
-                ROUND(COALESCE(MAX(d.energy_kwh), 0)::numeric, 2) AS kwh,
+                ROUND(GREATEST(COALESCE(MAX(d.energy_kwh) - MIN(d.energy_kwh), 0), 0)::numeric, 3) AS kwh_used,
+                ROUND(COALESCE(MAX(d.energy_kwh), 0)::numeric, 3) AS kwh,
                 ROUND(COALESCE(MAX(d.energy_kw), 0)::numeric, 2) AS max_kw,
                 ROUND(COALESCE(AVG(d.energy_kw), 0)::numeric, 2) AS kw,
                 ROUND(COALESCE(AVG(d.energy_kva), 0)::numeric, 2) AS kva,
@@ -233,11 +233,13 @@ export class ReportsService {
         const meterFilters: string[] = ['m.is_active IS DISTINCT FROM false'];
 
         const mdbScope = String(mdb || '').toLowerCase();
-        const MDB_MATCH = `(EXISTS (SELECT 1 FROM meter_type mt WHERE mt.meter_type_id = m.meter_type_id AND mt.meter_type_name ILIKE '%MDB%') OR m.meter_name ILIKE '%MDB%' OR m.meter_code ILIKE '%MDB%')`;
+        const MDB_MATCH = `(EXISTS (SELECT 1 FROM meter_sub_type mst WHERE mst.meter_sub_type_id = m.meter_sub_type_id AND mst.sub_type_name ILIKE '%MDB%') OR EXISTS (SELECT 1 FROM meter_type mt WHERE mt.meter_type_id = m.meter_type_id AND mt.meter_type_name ILIKE '%MDB%') OR m.meter_name ILIKE '%MDB%' OR m.meter_code ILIKE '%MDB%')`;
+        const DB_MATCH = `(EXISTS (SELECT 1 FROM meter_sub_type mst_db WHERE mst_db.meter_sub_type_id = m.meter_sub_type_id AND (UPPER(TRIM(mst_db.sub_type_name)) = 'DB' OR UPPER(TRIM(mst_db.sub_type_name)) LIKE 'DB %' OR UPPER(TRIM(mst_db.sub_type_name)) LIKE 'DB-%')) OR EXISTS (SELECT 1 FROM meter_type mt_db WHERE mt_db.meter_type_id = m.meter_type_id AND (UPPER(TRIM(mt_db.meter_type_name)) = 'DB' OR UPPER(TRIM(mt_db.meter_type_name)) LIKE 'DB %' OR UPPER(TRIM(mt_db.meter_type_name)) LIKE 'DB-%')) OR UPPER(TRIM(COALESCE(m.meter_group, ''))) = 'DB')`;
         if (mdbScope === 'only') {
             meterFilters.push(MDB_MATCH);
         } else if (mdbScope === 'exclude') {
             meterFilters.push(`NOT ${MDB_MATCH}`);
+            meterFilters.push(`NOT ${DB_MATCH}`);
         }
 
         const siteIds = parseSiteIds(siteId);
@@ -485,7 +487,7 @@ export class ReportsService {
         const params: any[] = [];
         const meterFilters: string[] = ['m.is_active IS DISTINCT FROM false'];
 
-        const MDB_MATCH = `(EXISTS (SELECT 1 FROM meter_type mt WHERE mt.meter_type_id = m.meter_type_id AND mt.meter_type_name ILIKE '%MDB%') OR m.meter_name ILIKE '%MDB%' OR m.meter_code ILIKE '%MDB%')`;
+        const MDB_MATCH = `(EXISTS (SELECT 1 FROM meter_sub_type mst WHERE mst.meter_sub_type_id = m.meter_sub_type_id AND mst.sub_type_name ILIKE '%MDB%') OR EXISTS (SELECT 1 FROM meter_type mt WHERE mt.meter_type_id = m.meter_type_id AND mt.meter_type_name ILIKE '%MDB%') OR m.meter_name ILIKE '%MDB%' OR m.meter_code ILIKE '%MDB%')`;
         meterFilters.push(MDB_MATCH);
 
         const siteIds = parseSiteIds(siteId);
@@ -741,11 +743,13 @@ export class ReportsService {
         const meterFilters: string[] = ['m.is_active IS DISTINCT FROM false'];
 
         const mdbScope = String(mdb || '').toLowerCase();
-        const MDB_MATCH = `(EXISTS (SELECT 1 FROM meter_type mt WHERE mt.meter_type_id = m.meter_type_id AND mt.meter_type_name ILIKE '%MDB%') OR m.meter_name ILIKE '%MDB%' OR m.meter_code ILIKE '%MDB%')`;
+        const MDB_MATCH = `(EXISTS (SELECT 1 FROM meter_sub_type mst WHERE mst.meter_sub_type_id = m.meter_sub_type_id AND mst.sub_type_name ILIKE '%MDB%') OR EXISTS (SELECT 1 FROM meter_type mt WHERE mt.meter_type_id = m.meter_type_id AND mt.meter_type_name ILIKE '%MDB%') OR m.meter_name ILIKE '%MDB%' OR m.meter_code ILIKE '%MDB%')`;
+        const DB_MATCH = `(EXISTS (SELECT 1 FROM meter_sub_type mst_db WHERE mst_db.meter_sub_type_id = m.meter_sub_type_id AND (UPPER(TRIM(mst_db.sub_type_name)) = 'DB' OR UPPER(TRIM(mst_db.sub_type_name)) LIKE 'DB %' OR UPPER(TRIM(mst_db.sub_type_name)) LIKE 'DB-%')) OR EXISTS (SELECT 1 FROM meter_type mt_db WHERE mt_db.meter_type_id = m.meter_type_id AND (UPPER(TRIM(mt_db.meter_type_name)) = 'DB' OR UPPER(TRIM(mt_db.meter_type_name)) LIKE 'DB %' OR UPPER(TRIM(mt_db.meter_type_name)) LIKE 'DB-%')) OR UPPER(TRIM(COALESCE(m.meter_group, ''))) = 'DB')`;
         if (mdbScope === 'only') {
             meterFilters.push(MDB_MATCH);
         } else if (mdbScope === 'exclude') {
             meterFilters.push(`NOT ${MDB_MATCH}`);
+            meterFilters.push(`NOT ${DB_MATCH}`);
         }
 
         const siteIds = parseSiteIds(siteId);
@@ -1157,11 +1161,11 @@ export class ReportsService {
                 m.lease_number,
                 m.vr_number,
                 m.meter_type_name,
-                ROUND(COALESCE(spb.start_reading, act_s.start_reading, spf.start_reading, ep.end_reading, act_e.end_reading, 0)::numeric, 0) AS meter_from,
-                ROUND(COALESCE(ep.end_reading, act_e.end_reading, spb.start_reading, act_s.start_reading, 0)::numeric, 0) AS meter_to,
+                ROUND(COALESCE(spb.start_reading, act_s.start_reading, spf.start_reading, ep.end_reading, act_e.end_reading, 0)::numeric, 3) AS meter_from,
+                ROUND(COALESCE(ep.end_reading, act_e.end_reading, spb.start_reading, act_s.start_reading, 0)::numeric, 3) AS meter_to,
                 GREATEST(
-                    ROUND(COALESCE(ep.end_reading, act_e.end_reading, 0)::numeric, 0) -
-                    ROUND(COALESCE(spb.start_reading, act_s.start_reading, spf.start_reading, ep.end_reading, act_e.end_reading, 0)::numeric, 0),
+                    ROUND(COALESCE(ep.end_reading, act_e.end_reading, 0)::numeric, 3) -
+                    ROUND(COALESCE(spb.start_reading, act_s.start_reading, spf.start_reading, ep.end_reading, act_e.end_reading, 0)::numeric, 3),
                     0
                 ) AS usage
             FROM meter_scope m
@@ -1295,8 +1299,14 @@ export class ReportsService {
         const csvRows = [headers.join(',')];
         for (const row of rows) {
             csvRows.push(headers.map(h => {
-                const val = row[h];
+                let val = row[h];
                 if (val === null || val === undefined) return '';
+                if (typeof val === 'number') {
+                    const isInt = /^(id|meter_id|building_id|zone_id|site_id|year|floor|no)$/i.test(h);
+                    if (!isInt) {
+                        val = (Math.round((val + Number.EPSILON) * 100) / 100).toFixed(2);
+                    }
+                }
                 const str = String(val);
                 if (str.includes(',') || str.includes('"') || str.includes('\n')) {
                     return `"${str.replace(/"/g, '""')}"`;
@@ -1348,10 +1358,44 @@ export class ReportsService {
         } else if (reportType === 'history') {
             const res = await this.getHistory({ ...queryParams, limit: 10000 });
             dataRows = res.data;
+        } else if (reportType === 'comparison') {
+            const res = await this.getComparison({ ...queryParams, limit: 10000 });
+            dataRows = res.data;
         }
 
         const wb = XLSX.utils.book_new();
         const ws = XLSX.utils.json_to_sheet(dataRows);
+
+        // Apply 2-decimal formatting to all numeric cells in worksheet
+        if (ws && ws['!ref']) {
+            const range = XLSX.utils.decode_range(ws['!ref']);
+            for (let C = range.s.c; C <= range.e.c; ++C) {
+                const headerCell = ws[XLSX.utils.encode_cell({ r: range.s.r, c: C })];
+                const header = headerCell ? String(headerCell.v || '').trim().toLowerCase() : '';
+                const isIntegerCol = /^(id|meter_id|building_id|zone_id|site_id|year|ปี|floor|ชั้น|ลำดับ|no\.?|readings_count|รอบอ่าน)/i.test(header);
+                const isThreeDecimalCol = /(reading|meter_from|meter_to|usage|kwh|หน่วย|เลข|unit|consumption|การใช้ไฟ|เดือนก่อน|เดือนปัจจุบัน|prev_month|current_month|prev_units|current_units|acc\.|pf\d?|pwl\d?)/i.test(header);
+
+                for (let R = range.s.r + 1; R <= range.e.r; ++R) {
+                    const addr = XLSX.utils.encode_cell({ r: R, c: C });
+                    const cell = ws[addr];
+                    if (!cell) continue;
+
+                    if (cell.t === 'n' && typeof cell.v === 'number') {
+                        if (isIntegerCol) {
+                            cell.z = '0';
+                        } else if (isThreeDecimalCol) {
+                            cell.v = Math.round((cell.v + Number.EPSILON) * 1000) / 1000;
+                            cell.z = '#,##0.000';
+                            cell.w = cell.v.toFixed(3);
+                        } else {
+                            cell.v = Math.round((cell.v + Number.EPSILON) * 100) / 100;
+                            cell.z = '#,##0.00';
+                            cell.w = cell.v.toFixed(2);
+                        }
+                    }
+                }
+            }
+        }
         XLSX.utils.book_append_sheet(wb, ws, 'Report');
         const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
         return { buffer, filename };
