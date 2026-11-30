@@ -90,6 +90,115 @@ interface ParsedMeter {
     currentKwh?: number | null;
 }
 
+// ==========================================
+// Meter Import template (shared by TEMPLATE download and EXPORT so the exported file can be re-imported)
+// ==========================================
+const METER_IMPORT_HEADERS = [
+    'No.', 'Status', 'Circuit', 'Site', '(Site EL)', 'Building', 'Floor', 'Zone',
+    'Room Code', 'Room Name', 'Meter Group', 'Meter Type', 'Meter Code', 'Meter Name',
+    'Meter Model', 'Max kwh', 'Address', 'Subaddress', 'Phase', 'Loop No.',
+    'IP Address', 'Port', 'Converter', 'Multiply', 'Meter ID', 'IP Converter'
+];
+
+const METER_IMPORT_GUIDE_HEADERS = ['Field Name', 'ชื่อคอลัมน์ (TH)', 'Description (EN)', 'ความสำคัญ / ตัวอย่าง (Examples)'];
+const METER_IMPORT_GUIDE_ROWS = [
+    ['No.', 'ลำดับ', 'Row sequence number', '1, 2, 3...'],
+    ['Status', 'สถานะมิเตอร์', 'Meter connection mode', 'Manual, Auto'],
+    ['Circuit', 'วงจรไฟฟ้า / วัตถุประสงค์', 'Circuit / Panel identification', 'Main MDB, Sub Meter, Air Condition, Lighting'],
+    ['Site', 'ชื่อไซต์ / โครงการ', 'Site Name (Auto-created if not exists)', 'วรรณวนัช เบเกอรี่, Headquarter'],
+    ['(Site EL)', 'Redis Channel ({siteID}_{addressID}_{datatype}) — ระบบเก็บ siteID_addressID เป็น Site EL และแยก datatype ไว้', 'Redis channel; datatype suffix is optional and stored separately', '5001_1_PM3-THD, 5001_2_PM3, 5001_1, 1000'],
+    ['Building', 'ชื่ออาคาร', 'Building Name (Auto-created if not exists)', 'Building A, อาคารผลิต, Main Building'],
+    ['Floor', 'ชั้น', 'Floor designation (text or number)', '1, 2, 3, G, B1, FL.1'],
+    ['Zone', 'ชื่อโซน / พื้นที่', 'Zone Name (Auto-created if not exists)', 'Production, Kitchen, Office, Common Area'],
+    ['Room Code', 'รหัสห้อง', 'Room Code', 'R-101, R-102, K-01'],
+    ['Room Name', 'ชื่อห้อง', 'Room Name', 'Main Pump Room, Oven Area, Server Room'],
+    ['Meter Group', 'กลุ่มมิเตอร์', 'Meter grouping', 'ส่วนกลาง, Tenant, Utilities, Production'],
+    ['Meter Type', 'ประเภทมิเตอร์ / ประเภทย่อย', 'Supported Power Subtypes: MDB, DB, ELE, KWH (or WAT, GAS, SOL)', 'MDB (เมนหลัก), DB (ตู้กระจายไฟย่อย), ELE, KWH, WAT (น้ำ)'],
+    ['Meter Code', 'รหัสมิเตอร์ (ต้องไม่ซ้ำกัน)', 'Unique Meter Code (Required)', 'MTR-001, MTR-002, WAT-001'],
+    ['Meter Name', 'ชื่อมิเตอร์', 'Meter display name', 'Main Production Meter, Oven Meter 1'],
+    ['Meter Model', 'ยี่ห้อและรุ่นมิเตอร์', 'Model Name (Auto-created if not exists)', 'MPR-45S, PM5110, SDM630, M4M 30'],
+    ['Max kwh', 'พิกัดกำลังไฟฟ้าสูงสุด (kWh)', 'Maximum kWh rating limit', '5000, 2000, 1000'],
+    ['Address', 'Modbus Address (ตัวเลข) — เว้นว่างได้สำหรับมิเตอร์ Manual/ห้องว่าง', 'Modbus Slave ID / Address (1-247); may be blank', '1, 2, 3...'],
+    ['Subaddress', 'Subaddress ย่อย (ถ้ามี)', 'Subaddress for multi-channel devices', '1, 2'],
+    ['Phase', 'เฟสไฟฟ้า', 'Electrical Phase system', '3P4W, 3P3W, 1P2W, 3, 1'],
+    ['Loop No.', 'หมายเลข Loop หรือ Port', 'Loop / Channel number', '1, 2'],
+    ['IP Address', 'ไอพี Converter / Datalogger', 'Hardware Gateway IP address', '192.168.1.100'],
+    ['Port', 'พอร์ตการสื่อสาร', 'Communication port (e.g. 502 Modbus TCP)', '502, 4001, 23'],
+    ['Converter', 'ชื่อรุ่นตัวแปลงสัญญาณ / Datalogger', 'Converter device model', 'EL-300E(10), USR-TCP232, Moxa'],
+    ['Multiply', 'ตัวคูณ (CT ratio) — ปัจจุบันเก็บไว้อ้างอิง', 'Multiplier (stored for reference)', '1, 40, 80'],
+    ['Meter ID', 'รหัสมิเตอร์จากระบบภายนอก / การไฟฟ้า', 'External meter ID', '4901234567'],
+    ['IP Converter', 'Host/DDNS ของ Converter', 'Converter public host / DDNS', 'ke111pmt.ddns.net']
+];
+
+/** Power sub types the backend import recognises in the "Meter Type" column (mirror of POWER_SUBTYPE_NAMES in meters.service.ts). */
+const IMPORT_POWER_SUBTYPES = new Set(['MDB', 'DB', 'ELE', 'KWH', 'PFC', 'CHILLER', 'AIR', 'SOLAR', 'SOL', 'LIGHTING', 'PLUG', 'LIFT']);
+
+const blankToNull = (v: any) => (v === undefined || v === null || v === '' ? null : v);
+const numOrNull = (v: any) => {
+    if (v === undefined || v === null || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : v;
+};
+
+/** "Meter Type" value that the import maps back to the same meter type / sub type. */
+const toImportMeterType = (m: any): string => {
+    const typeName = String(m.meter_type_name || '').trim();
+    const sub = String(m.sub_type_name || '').trim().toUpperCase();
+    if (typeName.toUpperCase() === 'POWER' || Number(m.meter_type_id) === 1) {
+        return IMPORT_POWER_SUBTYPES.has(sub) ? sub : 'Power';
+    }
+    if (typeName.toUpperCase() === 'WATER') return 'WAT';
+    return typeName;
+};
+
+/** Rebuild the full Redis channel ("5001_1" + "PM3-THD" → "5001_1_PM3-THD"); the import splits it again. */
+const toImportSiteEl = (m: any): string | null => {
+    const el = String(m.site_el ?? '').trim();
+    if (!el) return null;
+    const dt = String(m.redis_datatype ?? '').trim();
+    return dt && /^\d+_\d+$/.test(el) ? `${el}_${dt}` : el;
+};
+
+const meterToImportRow = (m: any, idx: number): any[] => [
+    idx + 1,
+    blankToNull(m.status),
+    blankToNull(m.circuit),
+    blankToNull(m.site_name || m.site),
+    toImportSiteEl(m),
+    blankToNull(m.building_name),
+    numOrNull(m.floor),
+    blankToNull(m.zone_name),
+    blankToNull(m.room_code),
+    blankToNull(m.room_name),
+    blankToNull(m.meter_group),
+    toImportMeterType(m),
+    blankToNull(m.meter_code),
+    blankToNull(m.meter_name),
+    blankToNull(m.model_name || m.meter_brand_name),
+    numOrNull(m.max_kwh),
+    numOrNull(m.address),
+    numOrNull(m.subaddress),
+    blankToNull(m.phase),
+    numOrNull(m.loop_no),
+    blankToNull(m.ip_address),
+    numOrNull(m.port_number),
+    blankToNull(m.converter),
+    numOrNull(m.multiply),
+    blankToNull(m.external_meter_id),
+    blankToNull(m.ip_converter),
+];
+
+const writeMeterImportWorkbook = (rows: any[][], fileName: string) => {
+    const ws = XLSX.utils.aoa_to_sheet([METER_IMPORT_HEADERS, ...rows]);
+    ws['!cols'] = METER_IMPORT_HEADERS.map((h) => ({ wch: Math.max(h.length + 5, 14) }));
+    const wsGuide = XLSX.utils.aoa_to_sheet([METER_IMPORT_GUIDE_HEADERS, ...METER_IMPORT_GUIDE_ROWS]);
+    wsGuide['!cols'] = [{ wch: 16 }, { wch: 42 }, { wch: 42 }, { wch: 45 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Meter Import');
+    XLSX.utils.book_append_sheet(wb, wsGuide, 'Guide & Description');
+    XLSX.writeFile(wb, fileName);
+};
+
 const MetersPage: React.FC = () => {
     const { user } = useAuth();
     const navigate = useNavigate();
@@ -397,6 +506,36 @@ const MetersPage: React.FC = () => {
     const handleOpenQrModal = (row: any) => {
         setSelectedMeterForQr(row);
         setShowQrModal(true);
+    };
+
+    // Export the meter list (current filters / search, all pages) in the exact Meter Import format
+    const [exporting, setExporting] = useState(false);
+    const handleExportMeters = async () => {
+        setExporting(true);
+        try {
+            const params: any = { all: true };
+            if (filterMeterTypeId) params.meterTypeId = filterMeterTypeId;
+            if (filterMeterSubTypeId) params.meterSubTypeId = filterMeterSubTypeId;
+            if (filterSiteId) params.siteId = filterSiteId;
+            if (filterBuildingId) params.buildingId = filterBuildingId;
+            if (filterZoneId) params.zoneId = filterZoneId;
+            if (search) params.search = search;
+
+            const res = await metersApi.getAll(params);
+            const meters: any[] = [...(res.data.data || [])].sort((a, b) => Number(a.meter_id) - Number(b.meter_id));
+            if (meters.length === 0) {
+                notify(t('ไม่มีข้อมูลมิเตอร์', 'No meter data found'));
+                return;
+            }
+            const d = new Date();
+            const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+            writeMeterImportWorkbook(meters.map(meterToImportRow), `meter_export_${stamp}.xlsx`);
+        } catch (err: any) {
+            console.error(err);
+            notify(err.response?.data?.message || t('ส่งออกข้อมูลล้มเหลว', 'Export failed'));
+        } finally {
+            setExporting(false);
+        }
     };
 
     const handlePrintAllQrs = async () => {
@@ -1160,12 +1299,6 @@ const MetersPage: React.FC = () => {
                     <>
                         <button
                             onClick={() => {
-                                const headers = [
-                                    'No.', 'Status', 'Circuit', 'Site', '(Site EL)', 'Building', 'Floor', 'Zone',
-                                    'Room Code', 'Room Name', 'Meter Group', 'Meter Type', 'Meter Code', 'Meter Name',
-                                    'Meter Model', 'Max kwh', 'Address', 'Subaddress', 'Phase', 'Loop No.',
-                                    'IP Address', 'Port', 'Converter', 'Multiply', 'Meter ID', 'IP Converter'
-                                ];
                                 const sampleRows = [
                                     [
                                         1, 'Auto', 'Main MDB', 'Wanwanach Bakery', '5001_1_PM3-THD', 'Building A', '1', 'Production',
@@ -1186,46 +1319,7 @@ const MetersPage: React.FC = () => {
                                         '', null, '', 1, '', ''
                                     ]
                                 ];
-
-                                const ws = XLSX.utils.aoa_to_sheet([headers, ...sampleRows]);
-                                ws['!cols'] = headers.map((h) => ({ wch: Math.max(h.length + 5, 14) }));
-
-                                const guideHeaders = ['Field Name', 'ชื่อคอลัมน์ (TH)', 'Description (EN)', 'ความสำคัญ / ตัวอย่าง (Examples)'];
-                                const guideRows = [
-                                    ['No.', 'ลำดับ', 'Row sequence number', '1, 2, 3...'],
-                                    ['Status', 'สถานะมิเตอร์', 'Meter connection mode', 'Manual, Auto'],
-                                    ['Circuit', 'วงจรไฟฟ้า / วัตถุประสงค์', 'Circuit / Panel identification', 'Main MDB, Sub Meter, Air Condition, Lighting'],
-                                    ['Site', 'ชื่อไซต์ / โครงการ', 'Site Name (Auto-created if not exists)', 'วรรณวนัช เบเกอรี่, Headquarter'],
-                                    ['(Site EL)', 'Redis Channel ({siteID}_{addressID}_{datatype}) — ระบบเก็บ siteID_addressID เป็น Site EL และแยก datatype ไว้', 'Redis channel; datatype suffix is optional and stored separately', '5001_1_PM3-THD, 5001_2_PM3, 5001_1, 1000'],
-                                    ['Building', 'ชื่ออาคาร', 'Building Name (Auto-created if not exists)', 'Building A, อาคารผลิต, Main Building'],
-                                    ['Floor', 'ชั้น', 'Floor designation (text or number)', '1, 2, 3, G, B1, FL.1'],
-                                    ['Zone', 'ชื่อโซน / พื้นที่', 'Zone Name (Auto-created if not exists)', 'Production, Kitchen, Office, Common Area'],
-                                    ['Room Code', 'รหัสห้อง', 'Room Code', 'R-101, R-102, K-01'],
-                                    ['Room Name', 'ชื่อห้อง', 'Room Name', 'Main Pump Room, Oven Area, Server Room'],
-                                    ['Meter Group', 'กลุ่มมิเตอร์', 'Meter grouping', 'ส่วนกลาง, Tenant, Utilities, Production'],
-                                    ['Meter Type', 'ประเภทมิเตอร์ / ประเภทย่อย', 'Supported Power Subtypes: MDB, DB, ELE, KWH (or WAT, GAS, SOL)', 'MDB (เมนหลัก), DB (ตู้กระจายไฟย่อย), ELE, KWH, WAT (น้ำ)'],
-                                    ['Meter Code', 'รหัสมิเตอร์ (ต้องไม่ซ้ำกัน)', 'Unique Meter Code (Required)', 'MTR-001, MTR-002, WAT-001'],
-                                    ['Meter Name', 'ชื่อมิเตอร์', 'Meter display name', 'Main Production Meter, Oven Meter 1'],
-                                    ['Meter Model', 'ยี่ห้อและรุ่นมิเตอร์', 'Model Name (Auto-created if not exists)', 'MPR-45S, PM5110, SDM630, M4M 30'],
-                                    ['Max kwh', 'พิกัดกำลังไฟฟ้าสูงสุด (kWh)', 'Maximum kWh rating limit', '5000, 2000, 1000'],
-                                    ['Address', 'Modbus Address (ตัวเลข) — เว้นว่างได้สำหรับมิเตอร์ Manual/ห้องว่าง', 'Modbus Slave ID / Address (1-247); may be blank', '1, 2, 3...'],
-                                    ['Subaddress', 'Subaddress ย่อย (ถ้ามี)', 'Subaddress for multi-channel devices', '1, 2'],
-                                    ['Phase', 'เฟสไฟฟ้า', 'Electrical Phase system', '3P4W, 3P3W, 1P2W, 3, 1'],
-                                    ['Loop No.', 'หมายเลข Loop หรือ Port', 'Loop / Channel number', '1, 2'],
-                                    ['IP Address', 'ไอพี Converter / Datalogger', 'Hardware Gateway IP address', '192.168.1.100'],
-                                    ['Port', 'พอร์ตการสื่อสาร', 'Communication port (e.g. 502 Modbus TCP)', '502, 4001, 23'],
-                                    ['Converter', 'ชื่อรุ่นตัวแปลงสัญญาณ / Datalogger', 'Converter device model', 'EL-300E(10), USR-TCP232, Moxa'],
-                                    ['Multiply', 'ตัวคูณ (CT ratio) — ปัจจุบันเก็บไว้อ้างอิง', 'Multiplier (stored for reference)', '1, 40, 80'],
-                                    ['Meter ID', 'รหัสมิเตอร์จากระบบภายนอก / การไฟฟ้า', 'External meter ID', '4901234567'],
-                                    ['IP Converter', 'Host/DDNS ของ Converter', 'Converter public host / DDNS', 'ke111pmt.ddns.net']
-                                ];
-                                const wsGuide = XLSX.utils.aoa_to_sheet([guideHeaders, ...guideRows]);
-                                wsGuide['!cols'] = [{ wch: 16 }, { wch: 42 }, { wch: 42 }, { wch: 45 }];
-
-                                const wb = XLSX.utils.book_new();
-                                XLSX.utils.book_append_sheet(wb, ws, 'Meter Import');
-                                XLSX.utils.book_append_sheet(wb, wsGuide, 'Guide & Description');
-                                XLSX.writeFile(wb, 'meter_import_template.xlsx');
+                                writeMeterImportWorkbook(sampleRows, 'meter_import_template.xlsx');
                             }}
                             style={{
                                 fontFamily: MONO, fontSize: '10px', fontWeight: 700, letterSpacing: '0.5px',
@@ -1248,6 +1342,20 @@ const MetersPage: React.FC = () => {
                             }}
                         >
                             ↑ {t('นำเข้า', 'IMPORT')}
+                        </button>
+                        <button
+                            onClick={handleExportMeters}
+                            disabled={exporting}
+                            title={t('ส่งออกรายการมิเตอร์ (ตามตัวกรองปัจจุบัน) ในรูปแบบเดียวกับไฟล์ Import', 'Export meters (current filters) in the Meter Import format')}
+                            style={{
+                                fontFamily: MONO, fontSize: '10px', fontWeight: 700, letterSpacing: '0.5px',
+                                padding: '6px 10px', background: C.panel, color: C.sub,
+                                border: `1px solid ${C.line}`, borderRadius: 0, cursor: exporting ? 'wait' : 'pointer',
+                                opacity: exporting ? 0.6 : 1,
+                                display: 'flex', alignItems: 'center', gap: 4, textTransform: 'uppercase' as const
+                            }}
+                        >
+                            ⇩ {exporting ? t('กำลังส่งออก...', 'EXPORTING...') : t('ส่งออก', 'EXPORT')}
                         </button>
                         <button
                             onClick={handlePrintAllQrs}
