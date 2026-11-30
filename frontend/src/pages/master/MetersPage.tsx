@@ -74,6 +74,7 @@ interface ParsedMeter {
     roomName: string;
     meterGroup?: string;
     meterType: string;
+    meterSubType?: string;
     meterCode: string;
     meterName: string;
     meterModel: string;
@@ -86,18 +87,32 @@ interface ParsedMeter {
     multiply?: number | null;
     externalMeterId?: string;
     ipConverter?: string;
+    leaseNumber?: string;
+    vrNumber?: string;
     previousKwh?: number | null;
     currentKwh?: number | null;
 }
 
 // ==========================================
-// Meter Import template (shared by TEMPLATE download and EXPORT so the exported file can be re-imported)
+// Meter Import file layout (shared by TEMPLATE download and EXPORT so the exported file can be re-imported).
+// Same layout as "M Soft Import_template": row 1 blank, row 2 data-owner labels, row 3 headers, data from row 4.
 // ==========================================
 const METER_IMPORT_HEADERS = [
     'No.', 'Status', 'Circuit', 'Site', '(Site EL)', 'Building', 'Floor', 'Zone',
-    'Room Code', 'Room Name', 'Meter Group', 'Meter Type', 'Meter Code', 'Meter Name',
+    'Room Code', 'Room Name', 'Meter Group', 'Meter Type', 'Sub Type', 'Meter Code', 'Meter Name',
     'Meter Model', 'Max kwh', 'Address', 'Subaddress', 'Phase', 'Loop No.',
-    'IP Address', 'Port', 'Converter', 'Multiply', 'Meter ID', 'IP Converter'
+    'IP Address', 'Port', 'Converter', 'Multiply', 'Meter ID', 'IP Converter',
+    'เลขที่สัญญา', 'VR NUMBER', 'Electrical Template', 'Water Template'
+];
+const SYS = 'ข้อมูลระบบ';
+const CUS = 'ลูกค้ากำหนด';
+const METER_IMPORT_OWNER_ROW = [
+    null, null, SYS, CUS, 'K.Ukrit', CUS, CUS, CUS, CUS, CUS, CUS, SYS, SYS, CUS, CUS,
+    SYS, SYS, SYS, SYS, SYS, SYS, CUS, CUS, SYS, SYS, CUS, CUS, CUS, 'Rate', SYS, SYS
+];
+const METER_IMPORT_COL_WIDTHS = [
+    11.9, 11.9, 11.9, 22.9, 22.9, 16.6, 12.1, 27.1, 15.8, 19.7, 11.9, 11.9, 13.1, 15.8, 38.6,
+    16.9, 18.1, 11.9, 13.5, 12.2, 13.8, 15.8, 14.2, 14.4, 10.1, 13.2, 20.7, 17.2, 17.2, 19.6, 19.6
 ];
 
 const METER_IMPORT_GUIDE_HEADERS = ['Field Name', 'ชื่อคอลัมน์ (TH)', 'Description (EN)', 'ความสำคัญ / ตัวอย่าง (Examples)'];
@@ -113,7 +128,8 @@ const METER_IMPORT_GUIDE_ROWS = [
     ['Room Code', 'รหัสห้อง', 'Room Code', 'R-101, R-102, K-01'],
     ['Room Name', 'ชื่อห้อง', 'Room Name', 'Main Pump Room, Oven Area, Server Room'],
     ['Meter Group', 'กลุ่มมิเตอร์', 'Meter grouping', 'ส่วนกลาง, Tenant, Utilities, Production'],
-    ['Meter Type', 'ประเภทมิเตอร์ / ประเภทย่อย', 'Supported Power Subtypes: MDB, DB, ELE, KWH (or WAT, GAS, SOL)', 'MDB (เมนหลัก), DB (ตู้กระจายไฟย่อย), ELE, KWH, WAT (น้ำ)'],
+    ['Meter Type', 'ประเภทมิเตอร์', 'Meter type (Power, Water, ...). Legacy values MDB / DB / ELE / KWH are treated as Power + that sub type', 'Power, Water'],
+    ['Sub Type', 'ประเภทย่อย', 'Meter sub type of the Meter Type', 'MDB (เมนหลัก), DB (ตู้กระจายไฟย่อย), ELE, KWH, PFC'],
     ['Meter Code', 'รหัสมิเตอร์ (ต้องไม่ซ้ำกัน)', 'Unique Meter Code (Required)', 'MTR-001, MTR-002, WAT-001'],
     ['Meter Name', 'ชื่อมิเตอร์', 'Meter display name', 'Main Production Meter, Oven Meter 1'],
     ['Meter Model', 'ยี่ห้อและรุ่นมิเตอร์', 'Model Name (Auto-created if not exists)', 'MPR-45S, PM5110, SDM630, M4M 30'],
@@ -127,28 +143,18 @@ const METER_IMPORT_GUIDE_ROWS = [
     ['Converter', 'ชื่อรุ่นตัวแปลงสัญญาณ / Datalogger', 'Converter device model', 'EL-300E(10), USR-TCP232, Moxa'],
     ['Multiply', 'ตัวคูณ (CT ratio) — ปัจจุบันเก็บไว้อ้างอิง', 'Multiplier (stored for reference)', '1, 40, 80'],
     ['Meter ID', 'รหัสมิเตอร์จากระบบภายนอก / การไฟฟ้า', 'External meter ID', '4901234567'],
-    ['IP Converter', 'Host/DDNS ของ Converter', 'Converter public host / DDNS', 'ke111pmt.ddns.net']
+    ['IP Converter', 'Host/DDNS ของ Converter', 'Converter public host / DDNS', 'ke111pmt.ddns.net'],
+    ['เลขที่สัญญา', 'เลขที่สัญญาเช่า', 'Lease / contract number', 'L-2026-001'],
+    ['VR NUMBER', 'เลข VR', 'VR number', 'VR-0001'],
+    ['Electrical Template', 'Template อัตราค่าไฟ (ยังไม่ใช้ในการนำเข้า)', 'Electrical rate template (not imported yet)', ''],
+    ['Water Template', 'Template อัตราค่าน้ำ (ยังไม่ใช้ในการนำเข้า)', 'Water rate template (not imported yet)', ''],
 ];
-
-/** Power sub types the backend import recognises in the "Meter Type" column (mirror of POWER_SUBTYPE_NAMES in meters.service.ts). */
-const IMPORT_POWER_SUBTYPES = new Set(['MDB', 'DB', 'ELE', 'KWH', 'PFC', 'CHILLER', 'AIR', 'SOLAR', 'SOL', 'LIGHTING', 'PLUG', 'LIFT']);
 
 const blankToNull = (v: any) => (v === undefined || v === null || v === '' ? null : v);
 const numOrNull = (v: any) => {
     if (v === undefined || v === null || v === '') return null;
     const n = Number(v);
     return Number.isFinite(n) ? n : v;
-};
-
-/** "Meter Type" value that the import maps back to the same meter type / sub type. */
-const toImportMeterType = (m: any): string => {
-    const typeName = String(m.meter_type_name || '').trim();
-    const sub = String(m.sub_type_name || '').trim().toUpperCase();
-    if (typeName.toUpperCase() === 'POWER' || Number(m.meter_type_id) === 1) {
-        return IMPORT_POWER_SUBTYPES.has(sub) ? sub : 'Power';
-    }
-    if (typeName.toUpperCase() === 'WATER') return 'WAT';
-    return typeName;
 };
 
 /** Rebuild the full Redis channel ("5001_1" + "PM3-THD" → "5001_1_PM3-THD"); the import splits it again. */
@@ -171,14 +177,15 @@ const meterToImportRow = (m: any, idx: number): any[] => [
     blankToNull(m.room_code),
     blankToNull(m.room_name),
     blankToNull(m.meter_group),
-    toImportMeterType(m),
+    blankToNull(m.meter_type_name),
+    blankToNull(m.sub_type_name),
     blankToNull(m.meter_code),
     blankToNull(m.meter_name),
     blankToNull(m.model_name || m.meter_brand_name),
     numOrNull(m.max_kwh),
     numOrNull(m.address),
     numOrNull(m.subaddress),
-    blankToNull(m.phase),
+    numOrNull(m.phase),
     numOrNull(m.loop_no),
     blankToNull(m.ip_address),
     numOrNull(m.port_number),
@@ -186,16 +193,22 @@ const meterToImportRow = (m: any, idx: number): any[] => [
     numOrNull(m.multiply),
     blankToNull(m.external_meter_id),
     blankToNull(m.ip_converter),
+    blankToNull(m.lease_number),
+    blankToNull(m.vr_number),
+    null, // Electrical Template (not stored yet)
+    null, // Water Template (not stored yet)
 ];
 
-const writeMeterImportWorkbook = (rows: any[][], fileName: string) => {
-    const ws = XLSX.utils.aoa_to_sheet([METER_IMPORT_HEADERS, ...rows]);
-    ws['!cols'] = METER_IMPORT_HEADERS.map((h) => ({ wch: Math.max(h.length + 5, 14) }));
-    const wsGuide = XLSX.utils.aoa_to_sheet([METER_IMPORT_GUIDE_HEADERS, ...METER_IMPORT_GUIDE_ROWS]);
-    wsGuide['!cols'] = [{ wch: 16 }, { wch: 42 }, { wch: 42 }, { wch: 45 }];
+const writeMeterImportWorkbook = (rows: any[][], fileName: string, opts: { withGuide?: boolean } = {}) => {
+    const ws = XLSX.utils.aoa_to_sheet([[], METER_IMPORT_OWNER_ROW, METER_IMPORT_HEADERS, ...rows]);
+    ws['!cols'] = METER_IMPORT_COL_WIDTHS.map((wch) => ({ wch }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Meter Import');
-    XLSX.utils.book_append_sheet(wb, wsGuide, 'Guide & Description');
+    if (opts.withGuide) {
+        const wsGuide = XLSX.utils.aoa_to_sheet([METER_IMPORT_GUIDE_HEADERS, ...METER_IMPORT_GUIDE_ROWS]);
+        wsGuide['!cols'] = [{ wch: 16 }, { wch: 42 }, { wch: 42 }, { wch: 45 }];
+        XLSX.utils.book_append_sheet(wb, wsGuide, 'Guide & Description');
+    }
     XLSX.writeFile(wb, fileName);
 };
 
@@ -787,6 +800,7 @@ const MetersPage: React.FC = () => {
         roomName: ['room name', 'ชื่อห้อง', 'room_name', 'roomname'],
         meterGroup: ['meter group', 'กลุ่มมิเตอร์', 'กลุ่ม', 'metergroup', 'group'],
         meterType: ['meter type', 'ประเภทมิเตอร์', 'ประเภท', 'type', 'metertype'],
+        meterSubType: ['meter sub type', 'meter subtype', 'sub type', 'subtype', 'sub_type', 'meter_sub_type', 'ประเภทย่อย', 'ประเภทมิเตอร์ย่อย'],
         meterCode: ['meter code', 'รหัสมิเตอร์', 'code', 'metercode'],
         meterName: ['meter name', 'ชื่อมิเตอร์', 'name', 'metername'],
         meterModel: ['meter model', 'รุ่นมิเตอร์', 'รุ่น', 'model', 'metermodel'],
@@ -801,6 +815,8 @@ const MetersPage: React.FC = () => {
         multiply: ['multiply', 'multiplier', 'ตัวคูณ'],
         externalMeterId: ['meter id', 'meter_id', 'meterid'],
         ipConverter: ['ip converter', 'ip_converter', 'ipconverter'],
+        leaseNumber: ['เลขที่สัญญา', 'lease number', 'lease no', 'lease_number', 'contract number', 'contract no'],
+        vrNumber: ['vr number', 'vr no', 'vr_number', 'vrnumber'],
     };
 
     const parseSheetData = (sheet: any): ParsedMeter[] => {
@@ -894,6 +910,8 @@ const MetersPage: React.FC = () => {
                 roomName: getVal('roomName', 9) ? String(getVal('roomName', 9)).trim() : '',
                 meterGroup: getVal('meterGroup', 10) ? String(getVal('meterGroup', 10)).trim() : '',
                 meterType: getVal('meterType', 11) ? String(getVal('meterType', 11)).trim() : 'ELE',
+                // Optional "Meter Sub Type" column (header match only, no positional fallback)
+                meterSubType: getVal('meterSubType') ? String(getVal('meterSubType')).trim() : '',
                 meterCode: getVal('meterCode', 12) ? String(getVal('meterCode', 12)).trim() : '',
                 meterName: getVal('meterName', 13) ? String(getVal('meterName', 13)).trim() : '',
                 meterModel: getVal('meterModel', 14) ? String(getVal('meterModel', 14)).trim() : '',
@@ -908,6 +926,8 @@ const MetersPage: React.FC = () => {
                 multiply: getVal('multiply', v2Idx(23)) != null && getVal('multiply', v2Idx(23)) !== '' && !isNaN(Number(getVal('multiply', v2Idx(23)))) ? Number(getVal('multiply', v2Idx(23))) : null,
                 externalMeterId: getVal('externalMeterId', v2Idx(24)) != null ? String(getVal('externalMeterId', v2Idx(24))).trim() : '',
                 ipConverter: getVal('ipConverter', v2Idx(25)) ? String(getVal('ipConverter', v2Idx(25))).trim() : '',
+                leaseNumber: getVal('leaseNumber') != null ? String(getVal('leaseNumber')).trim() : '',
+                vrNumber: getVal('vrNumber') != null ? String(getVal('vrNumber')).trim() : '',
             });
         }
 
@@ -1302,24 +1322,27 @@ const MetersPage: React.FC = () => {
                                 const sampleRows = [
                                     [
                                         1, 'Auto', 'Main MDB', 'Wanwanach Bakery', '5001_1_PM3-THD', 'Building A', '1', 'Production',
-                                        'R-101', 'Main Pump Room', 'ส่วนกลาง', 'ELE', 'MTR-001', 'Main Production Meter',
+                                        'R-101', 'Main Pump Room', 'ส่วนกลาง', 'Power', 'MDB', 'MTR-001', 'Main Production Meter',
                                         'MPR-45S', 5000, 1, 1, '3P4W', 1,
-                                        '192.168.1.100', 502, 'EL-300E(10)', 1, '4900000001', 'site.ddns.net'
+                                        '192.168.1.100', 502, 'EL-300E(10)', 1, '4900000001', 'site.ddns.net',
+                                        null, null, null, null
                                     ],
                                     [
                                         2, 'Auto', 'Sub Meter', 'Wanwanach Bakery', '5001_2_PM3', 'Building A', '1', 'Kitchen',
-                                        'R-102', 'Oven Area', 'Kitchen Group', 'ELE', 'MTR-002', 'Oven Meter 1',
+                                        'R-102', 'Oven Area', 'Kitchen Group', 'Power', 'ELE', 'MTR-002', 'Oven Meter 1',
                                         'PM5110', 2000, 2, 2, '3P4W', 1,
-                                        '192.168.1.100', 502, 'EL-300E(10)', 1, '4900000002', 'site.ddns.net'
+                                        '192.168.1.100', 502, 'EL-300E(10)', 1, '4900000002', 'site.ddns.net',
+                                        'L-2026-001', 'VR-0001', null, null
                                     ],
                                     [
                                         3, 'Manual', 'Water Main', 'Wanwanach Bakery', '', 'Building A', '1', 'Outdoor',
-                                        'W-001', 'Water Supply Tank', 'Utilities', 'WAT', 'WAT-001', 'Main Water Meter',
+                                        'W-001', 'Water Supply Tank', 'Utilities', 'Water', 'MAIN', 'WAT-001', 'Main Water Meter',
                                         'WaterFlow-50', 500, null, null, '1P2W', 1,
-                                        '', null, '', 1, '', ''
+                                        '', null, '', 1, '', '',
+                                        null, null, null, null
                                     ]
                                 ];
-                                writeMeterImportWorkbook(sampleRows, 'meter_import_template.xlsx');
+                                writeMeterImportWorkbook(sampleRows, 'meter_import_template.xlsx', { withGuide: true });
                             }}
                             style={{
                                 fontFamily: MONO, fontSize: '10px', fontWeight: 700, letterSpacing: '0.5px',
