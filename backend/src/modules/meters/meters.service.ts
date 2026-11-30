@@ -84,10 +84,11 @@ export class MetersService {
 
         params.push(limit, offset);
         const result = await query(
-            `SELECT m.*, mb.meter_brand_name, mt.meter_type_name, mt.icon_name,
+            `SELECT m.*, mb.meter_brand_name, mb.model_name, mt.meter_type_name, mt.icon_name,
               mst.sub_type_name, mst.meter_sub_type_id AS sub_type_id,
               s.site_name, s.site_name_th, s.site_name_en,
-              b.building_name, b.building_name_th, b.building_name_en, z.zone_name
+              b.building_name, b.building_name_th, b.building_name_en, z.zone_name,
+              lp.port_no AS loop_no
        FROM meter m
        LEFT JOIN meter_brand mb ON m.meter_brand_id = mb.meter_brand_id
        LEFT JOIN meter_type mt ON m.meter_type_id = mt.meter_type_id
@@ -95,6 +96,7 @@ export class MetersService {
        LEFT JOIN sites s ON m.site_id = s.site_id
        LEFT JOIN buildings b ON m.building_id = b.building_id
        LEFT JOIN zones z ON m.zone_id = z.zone_id
+       LEFT JOIN loop lp ON m.loop_id = lp.loop_id
        ${whereClause}
        ORDER BY m.meter_id DESC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -581,7 +583,7 @@ export class MetersService {
             };
 
             // Helper: get or create meter type
-            const POWER_SUBTYPE_NAMES = new Set(['MDB', 'DB', 'ELE', 'KWH', 'CHILLER', 'AIR', 'SOLAR', 'SOL', 'LIGHTING', 'PLUG', 'LIFT']);
+            const POWER_SUBTYPE_NAMES = new Set(['MDB', 'DB', 'ELE', 'KWH', 'PFC', 'CHILLER', 'AIR', 'SOLAR', 'SOL', 'LIGHTING', 'PLUG', 'LIFT']);
             const meterSubTypeCache = new Map<string, number>();
             const existingSubTypes = await client.query(`SELECT meter_sub_type_id, meter_type_id, sub_type_name FROM meter_sub_type`);
             existingSubTypes.rows.forEach((r: any) => {

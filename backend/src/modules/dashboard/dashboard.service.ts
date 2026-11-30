@@ -3,10 +3,16 @@ import { aggregationConfig } from '../../config/aggregation';
 import { parsePagination } from '../../utils/pagination';
 import { parseSiteIds } from '../../utils/siteFilter';
 
-// มิเตอร์ MDB = meter_sub_type ชื่อ MDB หรือ meter_type ชื่อ MDB (บางตัวตั้งแค่ meter_type ไม่มี sub type)
+// มิเตอร์ MDB = meter_type "Power" + meter_sub_type "MDB" เท่านั้น (หน้า /dashboard/mdb)
 // ต้องใช้กับ alias `m` (ตาราง meter)
-const MDB_METER_SQL = `(EXISTS (SELECT 1 FROM meter_sub_type mst_mdb WHERE mst_mdb.meter_sub_type_id = m.meter_sub_type_id AND mst_mdb.sub_type_name ILIKE '%MDB%')
-    OR EXISTS (SELECT 1 FROM meter_type mt_mdb WHERE mt_mdb.meter_type_id = m.meter_type_id AND mt_mdb.meter_type_name ILIKE '%MDB%'))`;
+const MDB_METER_SQL = `EXISTS (
+    SELECT 1 FROM meter_sub_type mst_mdb
+    JOIN meter_type mt_mdb ON mt_mdb.meter_type_id = mst_mdb.meter_type_id
+    WHERE mst_mdb.meter_sub_type_id = m.meter_sub_type_id
+      AND mt_mdb.meter_type_id = m.meter_type_id
+      AND UPPER(TRIM(mt_mdb.meter_type_name)) = 'POWER'
+      AND UPPER(TRIM(mst_mdb.sub_type_name)) = 'MDB'
+)`;
 
 // มิเตอร์ DB (Distribution Board / ตู้กระจายไฟย่อย) คั่นกลางระหว่าง MDB กับ ELE, kWh
 // จะไม่ถูกนับรวมกำลังไฟ (kW) หรือพลังงานสะสม (kWh) ซ้ำซ้อนระหว่าง MDB กับ ELE, kWh
