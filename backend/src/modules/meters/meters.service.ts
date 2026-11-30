@@ -590,6 +590,14 @@ export class MetersService {
                 meterSubTypeCache.set(`${r.meter_type_id}_${String(r.sub_type_name || '').trim().toUpperCase()}`, r.meter_sub_type_id);
             });
 
+            /** Existing sub type id of `parentTypeId` named `name` (case-insensitive), without creating one. */
+            const findExistingSubType = (parentTypeId: number, name: string): number | null => {
+                let normalized = String(name || '').trim().toUpperCase();
+                if (!parentTypeId || !normalized) return null;
+                if (normalized === 'SOL') normalized = 'SOLAR';
+                return meterSubTypeCache.get(`${parentTypeId}_${normalized}`) ?? null;
+            };
+
             const getOrCreateMeterSubType = async (parentTypeId: number, subTypeName: string): Promise<number | null> => {
                 if (!parentTypeId || !subTypeName) return null;
                 let normalized = subTypeName.trim().toUpperCase();
@@ -734,9 +742,15 @@ export class MetersService {
                     const buildingId = await getOrCreateBuilding(buildingName, siteId);
                     const zoneId = await getOrCreateZone(zoneName, buildingId);
                     const meterTypeId = await getOrCreateMeterType(meterTypeName);
-                    const rawSubTypeCandidate = String(row.meterSubType || '').trim()
+                    // Sub type: explicit "Meter Sub Type" column → Meter Type / Meter Group naming an existing
+                    // sub type of the resolved type (e.g. "MDB", "PFC", Water "MAIN") → known Power sub type names
+                    const explicitSubType = String(row.meterSubType || '').trim();
+                    const meterGroupName = String(row.meterGroup || '').trim();
+                    const rawSubTypeCandidate = explicitSubType
+                        || (meterTypeId && findExistingSubType(meterTypeId, meterTypeName) ? meterTypeName : '')
+                        || (meterTypeId && findExistingSubType(meterTypeId, meterGroupName) ? meterGroupName : '')
                         || (POWER_SUBTYPE_NAMES.has(meterTypeName.toUpperCase()) ? meterTypeName : '')
-                        || (POWER_SUBTYPE_NAMES.has(String(row.meterGroup || '').trim().toUpperCase()) ? String(row.meterGroup).trim() : '');
+                        || (POWER_SUBTYPE_NAMES.has(meterGroupName.toUpperCase()) ? meterGroupName : '');
                     const meterSubTypeId = (meterTypeId && rawSubTypeCandidate)
                         ? await getOrCreateMeterSubType(meterTypeId, rawSubTypeCandidate)
                         : null;
@@ -768,6 +782,8 @@ export class MetersService {
                     const multiply = optNumber(row.multiply);
                     const externalMeterId = optText(row.externalMeterId, 50);
                     const ipConverter = optText(row.ipConverter, 255);
+                    const leaseNumber = optText(row.leaseNumber, 100);
+                    const vrNumber = optText(row.vrNumber, 150);
 
                     const ipAddr = row.ipAddress ? String(row.ipAddress).trim() : null;
                     const portNumber = row.portNumber ? Number(row.portNumber) : null;
@@ -832,7 +848,8 @@ export class MetersService {
                                 address=COALESCE($25, address), redis_datatype=$26,
                                 multiply=COALESCE($27, multiply), external_meter_id=COALESCE($28, external_meter_id),
                                 ip_converter=COALESCE($29, ip_converter),
-                                meter_sub_type_id=COALESCE($30, meter_sub_type_id)
+                                meter_sub_type_id=COALESCE($30, meter_sub_type_id),
+                                lease_number=COALESCE($31, lease_number), vr_number=COALESCE($32, vr_number)
                              WHERE meter_id=$24`,
                             [
                                 meterCode,
@@ -865,6 +882,8 @@ export class MetersService {
                                 externalMeterId,
                                 ipConverter,
                                 meterSubTypeId,
+                                leaseNumber,
+                                vrNumber,
                             ]
                         );
                     } else {
@@ -875,14 +894,14 @@ export class MetersService {
                                 site_id, building_id, zone_id, is_active, ip_address, port_number,
                                 room_code, room_name, phase, circuit, floor, site, site_el,
                                 meter_group, max_kwh, subaddress, converter, status, created_by, created_on,
-                                redis_datatype, multiply, external_meter_id, ip_converter
+                                redis_datatype, multiply, external_meter_id, ip_converter, lease_number, vr_number
                              )
                              VALUES (
                                 $1, $2, $3, $4, $5, $6, $7,
                                 $8, $9, $10, true, $11, $12,
                                 $13, $14, $15, $16, $17, $18, $19,
                                 $20, $21, $22, $23, $24, $25, NOW(),
-                                $26, COALESCE($27, 1), $28, $29
+                                $26, COALESCE($27, 1), $28, $29, $30, $31
                              )
                              RETURNING meter_id`,
                             [
@@ -915,6 +934,8 @@ export class MetersService {
                                 multiply,
                                 externalMeterId,
                                 ipConverter,
+                                leaseNumber,
+                                vrNumber,
                             ]
                         );
                         savedMeterId = inserted.rows[0]?.meter_id || null;
