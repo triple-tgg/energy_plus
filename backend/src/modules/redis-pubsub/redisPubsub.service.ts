@@ -516,12 +516,13 @@ export const getRealtimeHistory = async (filters?: {
         return actualResult.rows;
     }
 
-    // Fallback: Aggregate meter_data_realtime into 15-minute summary buckets (900 seconds)
+    // Fallback: use the last reading in each 15-minute bucket, matching actual_meter_data.
     const result = await pool.query(
         `WITH mapped_readings AS (
             SELECT
                 to_timestamp(floor(extract(epoch from r.received_at) / 900) * 900) AS bucket,
                 COALESCE(rmm.meter_id, m_fallback.meter_id) AS meter_id,
+                r.received_at, r.id,
                 r.kw_3ph, r.kva_3ph, r.kvar_3ph,
                 r.vl1, r.vl2, r.vl3,
                 r.il1, r.il2, r.il3,
@@ -538,41 +539,49 @@ export const getRealtimeHistory = async (filters?: {
                AND rmm.id IS NULL
             WHERE r.received_at >= NOW() - ($1 || ' minutes')::interval
               AND COALESCE(rmm.meter_id, m_fallback.meter_id) IS NOT NULL
+        ), ranked_readings AS (
+            SELECT mr.*,
+                ROW_NUMBER() OVER (
+                    PARTITION BY mr.bucket, mr.meter_id
+                    ORDER BY mr.received_at DESC, mr.id DESC
+                ) AS latest_rank,
+                COUNT(*) OVER (PARTITION BY mr.bucket, mr.meter_id)::int AS readings
+            FROM mapped_readings mr
         )
         SELECT
             to_char(mr.bucket AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM-DD"T"HH24:MI:SS') AS t,
             to_char(mr.bucket AT TIME ZONE 'Asia/Bangkok', 'HH24:MI') AS time,
             m.meter_id, m.meter_code, m.meter_name, m.room_code,
-            ROUND(AVG(mr.kw_3ph)::numeric, 2)::float AS kw_3ph,
-            ROUND(AVG(mr.kva_3ph)::numeric, 2)::float AS kva_3ph,
-            ROUND(AVG(mr.vl1)::numeric, 1)::float AS vl1,
-            ROUND(AVG(mr.vl2)::numeric, 1)::float AS vl2,
-            ROUND(AVG(mr.vl3)::numeric, 1)::float AS vl3,
-            ROUND(AVG(mr.il1)::numeric, 2)::float AS il1,
-            ROUND(AVG(mr.il2)::numeric, 2)::float AS il2,
-            ROUND(AVG(mr.il3)::numeric, 2)::float AS il3,
-            ROUND(AVG(mr.pf1)::numeric, 3)::float AS pf1,
-            ROUND(AVG(mr.pf2)::numeric, 3)::float AS pf2,
-            ROUND(AVG(mr.pf3)::numeric, 3)::float AS pf3,
+            ROUND(mr.kw_3ph::numeric, 2)::float AS kw_3ph,
+            ROUND(mr.kva_3ph::numeric, 2)::float AS kva_3ph,
+            ROUND(mr.vl1::numeric, 1)::float AS vl1,
+            ROUND(mr.vl2::numeric, 1)::float AS vl2,
+            ROUND(mr.vl3::numeric, 1)::float AS vl3,
+            ROUND(mr.il1::numeric, 2)::float AS il1,
+            ROUND(mr.il2::numeric, 2)::float AS il2,
+            ROUND(mr.il3::numeric, 2)::float AS il3,
+            ROUND(mr.pf1::numeric, 3)::float AS pf1,
+            ROUND(mr.pf2::numeric, 3)::float AS pf2,
+            ROUND(mr.pf3::numeric, 3)::float AS pf3,
             CASE 
-                WHEN AVG(mr.vl2) = 0 AND AVG(mr.vl3) = 0 THEN ROUND(AVG(mr.vl1)::numeric, 1)::float
-                ELSE ROUND(AVG((mr.vl1 + mr.vl2 + mr.vl3) / 3.0)::numeric, 1)::float
+                WHEN mr.vl2 = 0 AND mr.vl3 = 0 THEN ROUND(mr.vl1::numeric, 1)::float
+                ELSE ROUND(((mr.vl1 + mr.vl2 + mr.vl3) / 3.0)::numeric, 1)::float
             END AS avg_voltage,
             CASE
-                WHEN AVG(mr.il2) = 0 AND AVG(mr.il3) = 0 THEN ROUND(AVG(mr.il1)::numeric, 2)::float
-                ELSE ROUND(AVG((mr.il1 + mr.il2 + mr.il3) / 3.0)::numeric, 2)::float
+                WHEN mr.il2 = 0 AND mr.il3 = 0 THEN ROUND(mr.il1::numeric, 2)::float
+                ELSE ROUND(((mr.il1 + mr.il2 + mr.il3) / 3.0)::numeric, 2)::float
             END AS avg_current,
             CASE
-                WHEN AVG(mr.pf2) = 0 AND AVG(mr.pf3) = 0 THEN ROUND(AVG(mr.pf1)::numeric, 3)::float
-                ELSE ROUND(AVG((mr.pf1 + mr.pf2 + mr.pf3) / 3.0)::numeric, 3)::float
+                WHEN mr.pf2 = 0 AND mr.pf3 = 0 THEN ROUND(mr.pf1::numeric, 3)::float
+                ELSE ROUND(((mr.pf1 + mr.pf2 + mr.pf3) / 3.0)::numeric, 3)::float
             END AS avg_pf,
-            ROUND(AVG(mr.hz)::numeric, 2)::float AS hz,
-            COUNT(*)::int AS readings
-        FROM mapped_readings mr
+            ROUND(mr.hz::numeric, 2)::float AS hz,
+            mr.readings
+        FROM ranked_readings mr
         JOIN meter m ON m.meter_id = mr.meter_id
         WHERE m.is_active IS DISTINCT FROM false
+            AND mr.latest_rank = 1
             ${whereClause}
-        GROUP BY mr.bucket, m.meter_id, m.meter_code, m.meter_name, m.room_code
         ORDER BY mr.bucket, m.meter_code`,
         params
     );
@@ -706,7 +715,85 @@ export const getMeterRealtimeHistory = async (filters: {
         return actualResult.rows;
     }
 
-    // 2. Fallback: Aggregate readings into summary intervals
+    // The 15-minute fallback must use the last packet in the bucket, like the
+    // persisted summary. Longer chart ranges retain their existing rollups.
+    if (fallbackBucketSeconds === 900) {
+        const latestResult = await pool.query(
+            `WITH mapped_readings AS (
+                SELECT
+                    to_timestamp(floor(extract(epoch from r.received_at) / 900) * 900) AS bucket,
+                    r.received_at, r.id,
+                    r.kw1, r.kw2, r.kw3, r.kw_3ph,
+                    r.kva1, r.kva2, r.kva3, r.kva_3ph,
+                    r.kvar1, r.kvar2, r.kvar3, r.kvar_3ph,
+                    r.vl1, r.vl2, r.vl3,
+                    r.vl12, r.vl23, r.vl31,
+                    r.il1, r.il2, r.il3,
+                    r.pf1, r.pf2, r.pf3,
+                    r.hz, r.import_kwhr
+                FROM meter_data_realtime r
+                LEFT JOIN realtime_meter_map rmm
+                    ON rmm.realtime_site_id = r.site_id
+                   AND rmm.realtime_address_id = r.address_id
+                   AND rmm.is_active = true
+                   AND (rmm.channel IS NULL OR rmm.channel = r.channel)
+                LEFT JOIN meter m_fallback
+                    ON (m_fallback.site_el::text = r.channel OR (m_fallback.site_el::text = r.site_id::text AND m_fallback.address::text = r.address_id::text))
+                   AND rmm.id IS NULL
+                WHERE r.received_at >= NOW() - ($1 || ' minutes')::interval
+                  AND COALESCE(rmm.meter_id, m_fallback.meter_id) = $2
+            ), ranked_readings AS (
+                SELECT mr.*,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY mr.bucket
+                        ORDER BY mr.received_at DESC, mr.id DESC
+                    ) AS latest_rank,
+                    COUNT(*) OVER (PARTITION BY mr.bucket)::int AS readings
+                FROM mapped_readings mr
+            )
+            SELECT
+                to_char(mr.bucket AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM-DD"T"HH24:MI:SS') AS t,
+                to_char(mr.bucket AT TIME ZONE 'Asia/Bangkok', 'HH24:MI') AS time,
+                to_char(mr.bucket AT TIME ZONE 'Asia/Bangkok', 'DD/MM HH24:MI') AS full_time,
+                ROUND(mr.kw_3ph::numeric, 2)::float AS kw_3ph,
+                ROUND(mr.kw1::numeric, 2)::float AS kw1,
+                ROUND(mr.kw2::numeric, 2)::float AS kw2,
+                ROUND(mr.kw3::numeric, 2)::float AS kw3,
+                ROUND(mr.kva_3ph::numeric, 2)::float AS kva_3ph,
+                ROUND(mr.kva1::numeric, 2)::float AS kva1,
+                ROUND(mr.kva2::numeric, 2)::float AS kva2,
+                ROUND(mr.kva3::numeric, 2)::float AS kva3,
+                ROUND(mr.kvar_3ph::numeric, 2)::float AS kvar_3ph,
+                ROUND(mr.kvar1::numeric, 2)::float AS kvar1,
+                ROUND(mr.kvar2::numeric, 2)::float AS kvar2,
+                ROUND(mr.kvar3::numeric, 2)::float AS kvar3,
+                ROUND(mr.vl1::numeric, 1)::float AS vl1,
+                ROUND(mr.vl2::numeric, 1)::float AS vl2,
+                ROUND(mr.vl3::numeric, 1)::float AS vl3,
+                ROUND(((mr.vl1 + mr.vl2 + mr.vl3) / 3.0)::numeric, 1)::float AS avg_voltage,
+                ROUND(mr.vl12::numeric, 1)::float AS vl12,
+                ROUND(mr.vl23::numeric, 1)::float AS vl23,
+                ROUND(mr.vl31::numeric, 1)::float AS vl31,
+                ROUND(mr.il1::numeric, 2)::float AS il1,
+                ROUND(mr.il2::numeric, 2)::float AS il2,
+                ROUND(mr.il3::numeric, 2)::float AS il3,
+                ROUND(((mr.il1 + mr.il2 + mr.il3) / 3.0)::numeric, 2)::float AS avg_current,
+                ROUND(mr.pf1::numeric, 3)::float AS pf1,
+                ROUND(mr.pf2::numeric, 3)::float AS pf2,
+                ROUND(mr.pf3::numeric, 3)::float AS pf3,
+                ROUND(((mr.pf1 + mr.pf2 + mr.pf3) / 3.0)::numeric, 3)::float AS avg_pf,
+                ROUND(mr.hz::numeric, 2)::float AS hz,
+                ROUND(mr.import_kwhr::numeric, 1)::float AS import_kwhr,
+                mr.readings
+            FROM ranked_readings mr
+            WHERE mr.latest_rank = 1
+            ORDER BY mr.bucket ASC`,
+            params
+        );
+        return latestResult.rows;
+    }
+
+    // 2. Fallback: Aggregate readings into longer chart intervals
     const fallbackResult = await pool.query(
         `WITH mapped_readings AS (
             SELECT

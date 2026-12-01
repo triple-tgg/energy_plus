@@ -75,27 +75,35 @@ const scheduleKey = (name: string, date: Date): string => {
 export class AggregationScheduler {
     private timer?: NodeJS.Timeout;
     private running = false;
+    private schemaReady = false;
+    private initialSummaryPending = true;
     private lastRunKeys = new Set<string>();
-    private minuteSchedule = parseSchedule(aggregationConfig.minuteCron);
+    private minuteSchedule = parseSchedule(aggregationConfig.realtimeCron);
     private dailySchedule = parseSchedule(aggregationConfig.dailyCron);
     private monthlySchedule = parseSchedule(aggregationConfig.monthlyCron);
     private retentionSchedule = parseSchedule(aggregationConfig.retentionCron);
 
     async start(): Promise<void> {
-        if (!aggregationConfig.enabled) {
-            console.log('⏸️  Aggregation jobs are disabled (AGGREGATION_ENABLED=false)');
+        if (!aggregationConfig.enabled && !aggregationConfig.realtimeEnabled) {
+            console.log('⏸️  Aggregation jobs are disabled');
             return;
         }
 
-        await aggregationService.ensureSchema();
-        await this.tick();
         this.timer = setInterval(() => {
             this.tick().catch((error) => {
                 console.error('❌ Aggregation scheduler tick failed:', error.message);
             });
         }, 60 * 1000);
+        try {
+            await this.tick();
+        } catch (error: any) {
+            console.error('❌ Initial aggregation scheduler tick failed:', error.message);
+        }
 
-        console.log('📊 Aggregation jobs started');
+        console.log('📊 Aggregation jobs started', {
+            realtimeSummary: aggregationConfig.realtimeEnabled,
+            dailyMonthlyRetention: aggregationConfig.enabled,
+        });
     }
 
     stop(): void {
@@ -113,10 +121,23 @@ export class AggregationScheduler {
         this.running = true;
         const now = new Date();
         try {
-            await this.runIfDue('minute', this.minuteSchedule, now, () => aggregationService.aggregateRecentMinutes(now));
-            await this.runIfDue('daily', this.dailySchedule, now, () => aggregationService.aggregatePreviousDay());
-            await this.runIfDue('monthly', this.monthlySchedule, now, () => aggregationService.aggregateCurrentMonth());
-            await this.runIfDue('retention', this.retentionSchedule, now, () => aggregationService.cleanupRealtimeData());
+            if (!this.schemaReady) {
+                await aggregationService.ensureSchema();
+                this.schemaReady = true;
+            }
+            if (aggregationConfig.realtimeEnabled && this.initialSummaryPending) {
+                await aggregationService.aggregateRecentMinutes(now, Math.max(aggregationConfig.lookbackMinutes, 90));
+                this.initialSummaryPending = false;
+                this.lastRunKeys.add(scheduleKey('minute', now));
+            }
+            if (aggregationConfig.realtimeEnabled) {
+                await this.runIfDue('minute', this.minuteSchedule, now, () => aggregationService.aggregateRecentMinutes(now));
+            }
+            if (aggregationConfig.enabled) {
+                await this.runIfDue('daily', this.dailySchedule, now, () => aggregationService.aggregatePreviousDay());
+                await this.runIfDue('monthly', this.monthlySchedule, now, () => aggregationService.aggregateCurrentMonth());
+                await this.runIfDue('retention', this.retentionSchedule, now, () => aggregationService.cleanupRealtimeData());
+            }
         } finally {
             this.running = false;
         }
@@ -132,13 +153,12 @@ export class AggregationScheduler {
             return;
         }
 
+        await callback();
         this.lastRunKeys.add(key);
         if (this.lastRunKeys.size > 1000) {
             this.lastRunKeys.clear();
             this.lastRunKeys.add(key);
         }
-
-        await callback();
     }
 }
 

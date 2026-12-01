@@ -170,9 +170,12 @@ export class AggregationService {
         await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ`);
     }
 
-    async aggregateRecentMinutes(now = new Date()): Promise<void> {
-        const toTime = floorToInterval(now, aggregationConfig.intervalMinutes);
-        const fromTime = addMinutes(toTime, -aggregationConfig.lookbackMinutes);
+    async aggregateRecentMinutes(now = new Date(), lookbackMinutes = aggregationConfig.lookbackMinutes): Promise<void> {
+        // Include the current 15-minute bucket so, for example, the 10:45 row
+        // is refreshed at 10:50 rather than first appearing at 11:00.
+        const toTime = new Date(now);
+        toTime.setUTCSeconds(0, 0);
+        const fromTime = addMinutes(floorToInterval(toTime, aggregationConfig.intervalMinutes), -lookbackMinutes);
         await this.aggregateMinuteRange(fromTime, toTime);
     }
 
