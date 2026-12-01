@@ -184,13 +184,14 @@ export const getMeterRealtimeStatus = (m: RealtimeMeterData, now = Date.now()): 
 
     // Check if there is an active realtime stream or recent 15-minute summary reading
     const realtimeAt = m.realtime_received_at ? new Date(m.realtime_received_at).getTime() : 0;
-    const isStreamActive = m.is_online_stream === true || (realtimeAt > 0 && (now - realtimeAt <= REALTIME_STALE_MS));
+    // Once a 15-minute summary exists, its age determines the status shown here.
+    const isStreamActive = !m.actual_date_keep && realtimeAt > 0 && now - realtimeAt <= REALTIME_STALE_MS;
 
     const fifteenMinAt = (m.actual_date_keep || m.received_at || m.device_datetime)
         ? new Date(m.actual_date_keep || m.received_at || m.device_datetime).getTime()
         : 0;
-    // 15-minute summary is considered active if received within 45 minutes (approx 3 intervals)
-    const isFifteenMinActive = fifteenMinAt > 0 && (now - fifteenMinAt <= 45 * 60 * 1000);
+    // The current bucket should be refreshed within five minutes of its start.
+    const isFifteenMinActive = fifteenMinAt > 0 && (now - fifteenMinAt < 20 * 60 * 1000);
 
     const isConnected = isStreamActive || isFifteenMinActive;
     if (!isConnected) {
@@ -764,6 +765,7 @@ const RealtimePage: React.FC = () => {
     const [alerts, setAlerts] = useState<{ id: string; time: string; msg: string; type: 'warning' | 'danger' }[]>([]);
     const [flashingRows, setFlashingRows] = useState<Record<string, boolean>>({});
     const [lastFetchTime, setLastFetchTime] = useState<string>('');
+    const [now, setNow] = useState(Date.now());
     const [selectedMeter, setSelectedMeter] = useState<RealtimeMeterData | null>(null);
     const [graphMeter, setGraphMeter] = useState<RealtimeMeterData | null>(null);
 
@@ -937,10 +939,14 @@ const RealtimePage: React.FC = () => {
                         setFlashingRows(prev => ({ ...prev, ...cleared }));
                     }, 800);
                 }
+            } else {
+                setDbSyncStatus('error');
+                setInitialLoading(false);
             }
         } catch (error) {
             console.error('Failed to poll latest realtime data:', error);
             setDbSyncStatus('error');
+            setInitialLoading(false);
         }
     }, [selectedSiteId, selectedBuildingId, selectedFloor, selectedZoneId]);
 
@@ -1030,19 +1036,20 @@ const RealtimePage: React.FC = () => {
         const chartDelay = setTimeout(() => fetchChartHistory(), 1000);
 
         const pollLatest = setInterval(() => fetchLatestData(false), 5000);
+        const clockTick = setInterval(() => setNow(Date.now()), 5000);
         const pollChart = setInterval(() => fetchChartHistory(), 30000);
         const pollAlerts = setInterval(fetchAlerts, 10000);
 
         return () => {
             clearTimeout(chartDelay);
             clearInterval(pollLatest);
+            clearInterval(clockTick);
             clearInterval(pollChart);
             clearInterval(pollAlerts);
         };
     }, [fetchLatestData, fetchChartHistory, fetchAlerts]);
 
     // Summary calculations
-    const now = Date.now();
     const isDbRealtimeMeter = (m: RealtimeMeterData): boolean => {
         const sub = String(m.sub_type_name || '').trim().toUpperCase();
         const typ = String(m.meter_type_name || '').trim().toUpperCase();
@@ -1054,6 +1061,11 @@ const RealtimePage: React.FC = () => {
     const zeroMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'zero');
     const noSignalMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'offline');
     const inactiveMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'inactive');
+    const allReadingsStale = totalMeters > 0 && onlineMeters.length === 0 && zeroMeters.length === 0;
+    const latestSummaryAt = meters.reduce((latest, meter) => {
+        const time = meter.actual_date_keep ? new Date(meter.actual_date_keep).getTime() : 0;
+        return Number.isFinite(time) ? Math.max(latest, time) : latest;
+    }, 0);
 
     const dbMeters = meters.filter(isDbRealtimeMeter);
     const dbPower = onlineMeters.filter(isDbRealtimeMeter).reduce((sum, m) => sum + (m.kw_3ph || 0), 0);
@@ -1226,6 +1238,15 @@ const RealtimePage: React.FC = () => {
                     )}
                 </div>
             </div>
+
+            {(dbSyncStatus === 'error' || allReadingsStale) && (
+                <div role="status" style={{ marginBottom: 16, padding: '12px 16px', border: `1px solid ${C.red}`, color: C.red, background: C.panel, fontFamily: MONO, fontSize: 12 }}>
+                    {dbSyncStatus === 'error'
+                        ? t('เชื่อมต่อข้อมูล Realtime ไม่สำเร็จ กำลังแสดงค่าที่ได้รับก่อนหน้า', 'Realtime refresh failed. Showing previously received values.')
+                        : t('ข้อมูลสรุป 15 นาทีล่าช้า กรุณาตรวจสอบงานสรุปและการรับข้อมูล', '15-minute summaries are delayed. Check aggregation and data ingestion.')}
+                    {latestSummaryAt > 0 && ` · ${t('สรุปล่าสุด', 'Last summary')}: ${formatDeviceTime(latestSummaryAt, 'full')}`}
+                </div>
+            )}
 
             {/* 4 Key Electrical KPI Cards */}
             <div style={{
@@ -1500,7 +1521,7 @@ const RealtimePage: React.FC = () => {
                         ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: C.sub, gap: '8px', paddingTop: '40px' }}>
                                 <AlertTriangle size={24} style={{ color: C.line }} />
-                                <span style={{ fontWeight: 600, fontFamily: MONO, fontSize: 11 }}>{t('ระบบทำงานปกติ', 'SYSTEM HEALTH OK')}</span>
+                                <span style={{ fontWeight: 600, fontFamily: MONO, fontSize: 11 }}>{t('ไม่มีการแจ้งเตือน', 'NO ACTIVE ALERTS')}</span>
                             </div>
                         )}
                     </div>

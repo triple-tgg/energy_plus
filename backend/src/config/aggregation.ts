@@ -16,7 +16,10 @@ const parseNumber = (value: string | undefined, fallback: number): number => {
 
 export const aggregationConfig = {
     enabled: parseBoolean(process.env.AGGREGATION_ENABLED, true),
-    minuteCron: process.env.AGGREGATION_MINUTE_CRON || '*/15 * * * *',
+    // The 15-minute meter snapshots refresh during the current interval.
+    // Keep this separate from daily/monthly jobs and raw-data retention.
+    realtimeEnabled: parseBoolean(process.env.AGGREGATION_REALTIME_ENABLED, true),
+    realtimeCron: process.env.AGGREGATION_REALTIME_CRON || '*/5 * * * *',
     dailyCron: process.env.AGGREGATION_DAILY_CRON || '0 0 * * *',
     monthlyCron: process.env.AGGREGATION_MONTHLY_CRON || '0 0 20 * *',
     // Run retention & timestamp compaction every hour at minute 30 (keeps Realtime <= 24h and compacts > 3 months)
