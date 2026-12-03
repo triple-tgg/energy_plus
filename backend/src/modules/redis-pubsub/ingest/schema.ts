@@ -25,6 +25,11 @@ export const ensureRealtimeIngestSchema = (): Promise<void> => {
             ALTER TABLE meter_data_realtime
                 ADD COLUMN IF NOT EXISTS datatype       VARCHAR(30),
                 ADD COLUMN IF NOT EXISTS source_channel VARCHAR(100),
+                -- Latest HD33 spectra for the same physical meter.  The arrays are kept
+                -- as JSON because each HD33 payload has 3 phases x H2..H33 values.
+                ADD COLUMN IF NOT EXISTS harmonics_vl   JSONB,
+                ADD COLUMN IF NOT EXISTS harmonics_vll  JSONB,
+                ADD COLUMN IF NOT EXISTS harmonics_il   JSONB,
                 ADD COLUMN IF NOT EXISTS thd_vl1  DECIMAL(8,2),
                 ADD COLUMN IF NOT EXISTS thd_vl2  DECIMAL(8,2),
                 ADD COLUMN IF NOT EXISTS thd_vl3  DECIMAL(8,2),

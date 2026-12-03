@@ -1,5 +1,6 @@
 import { PoolClient } from 'pg';
 import { num, ParsedHeader } from '../messageParser';
+import { HARMONIC_PHASES } from './harmonics.handler';
 import { DatatypeHandler } from './types';
 
 /**
@@ -47,6 +48,11 @@ const MAX_DEMAND_FIELDS: Field[] = [
 ];
 
 const warnedOutOfRange = new Set<string>();
+const HARMONIC_COLUMN: Record<string, 'harmonics_vl' | 'harmonics_vll' | 'harmonics_il'> = {
+    'HD33-VL': 'harmonics_vl',
+    'HD33-VLL': 'harmonics_vll',
+    'HD33-IL': 'harmonics_il',
+};
 
 /**
  * Value for a column: missing → `missing`; out of the column's range (corrupt device reading,
@@ -97,8 +103,46 @@ export const buildMaxDemandRow = (header: ParsedHeader, data: Record<string, any
 const hasMaxDemand = (data: Record<string, any>): boolean =>
     MAX_DEMAND_FIELDS.some(([, key]) => data[key] !== undefined);
 
+/** Latest spectrum per HD33 source, copied onto every new PM snapshot for the same meter. */
+const latestHarmonics = async (client: PoolClient, header: ParsedHeader): Promise<Record<string, string | null>> => {
+    const result = await client.query(
+        `SELECT DISTINCT ON (datatype)
+                datatype, phase1, phase2, phase3, device, code, device_datetime
+         FROM meter_harmonics_realtime
+         WHERE site_id = $1
+           AND address_id = $2
+           AND datatype = ANY($3::varchar[])
+         ORDER BY datatype, device_datetime DESC, id DESC`,
+        [header.siteId, header.addressId, Object.keys(HARMONIC_COLUMN)]
+    );
+
+    const snapshots: Record<string, string | null> = {
+        harmonics_vl: null,
+        harmonics_vll: null,
+        harmonics_il: null,
+    };
+    for (const row of result.rows) {
+        const column = HARMONIC_COLUMN[row.datatype];
+        const phaseNames = HARMONIC_PHASES[row.datatype];
+        if (!column || !phaseNames) continue;
+        snapshots[column] = JSON.stringify({
+            source_channel: `${header.baseChannel}_${row.datatype}`,
+            datatype: row.datatype,
+            device: row.device,
+            code: row.code,
+            device_datetime: new Date(row.device_datetime).toISOString(),
+            harmonic_orders: Array.from({ length: 32 }, (_, i) => i + 2),
+            phases: Object.fromEntries(phaseNames.map((phase, index) => [phase, [row.phase1, row.phase2, row.phase3][index]])),
+        });
+    }
+    return snapshots;
+};
+
 const insertRealtime = async (client: PoolClient, header: ParsedHeader, data: Record<string, any>) => {
     const { columns, values } = buildRealtimeRow(header, data);
+    const harmonics = await latestHarmonics(client, header);
+    columns.push('harmonics_vl', 'harmonics_vll', 'harmonics_il');
+    values.push(harmonics.harmonics_vl, harmonics.harmonics_vll, harmonics.harmonics_il);
     const result = await client.query(
         `INSERT INTO meter_data_realtime (${columns.join(', ')}) VALUES (${placeholders(values.length)}) RETURNING id`,
         values
