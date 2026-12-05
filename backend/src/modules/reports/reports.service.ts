@@ -1,6 +1,7 @@
 import { query } from '../../config/database';
 import { parsePagination } from '../../utils/pagination';
 import { parseSiteIds } from '../../utils/siteFilter';
+import { getBillingPeriod, getBillingSettings, parseYearMonth, rolloverDelta, rolloverSql } from '../../utils/billingCycle';
 
 export class ReportsService {
     private async ensureAlarmLogTable() {
@@ -98,9 +99,13 @@ export class ReportsService {
 
     async getComparison(queryParams: any) {
         const { page, limit, offset } = parsePagination(queryParams);
-        const now = new Date();
-        const { siteId, buildingId, zoneId, meterTypeId, month = now.getMonth() + 1, year = now.getFullYear(), search } = queryParams;
-        const params: any[] = [parseInt(String(year)), parseInt(String(month))];
+        const { siteId, buildingId, zoneId, meterTypeId, search } = queryParams;
+        const { year, month } = parseYearMonth(queryParams);
+        const { cutoffDay } = await getBillingSettings();
+        // current = (prev cut-off, this cut-off], previous = (prev-prev cut-off, prev cut-off]
+        const current = getBillingPeriod(year, month, cutoffDay);
+        const previous = getBillingPeriod(year, month - 1, cutoffDay);
+        const params: any[] = [previous.prevCutoff, current.prevCutoff, current.cutoff];
         const filters: string[] = ['m.is_active IS DISTINCT FROM false'];
 
         const siteIds = parseSiteIds(siteId);
@@ -113,43 +118,67 @@ export class ReportsService {
             filters.push(`(m.meter_code ILIKE $${params.length} OR m.meter_name ILIKE $${params.length} OR m.room_name ILIKE $${params.length})`);
         }
 
+        // Boundary = 24:00 (Asia/Bangkok) of a cut-off day
+        const b = (p: number) => `(($${p}::date + 1)::timestamp AT TIME ZONE 'Asia/Bangkok')`;
         const dataParams = [...params, limit, offset];
         const result = await query(
-            `WITH periods AS (
-                SELECT make_date($1, $2, 1) AS current_start,
-                       make_date($1, $2, 1) - INTERVAL '1 month' AS previous_start,
-                       make_date($1, $2, 1) + INTERVAL '1 month' AS next_start
-            ), meter_scope AS (
+            `WITH meter_scope AS (
                 SELECT m.meter_id, m.meter_code, m.meter_name AS customer_name, m.floor,
-                       m.room_code, m.room_name, b.building_name, z.zone_name
+                       m.room_code, m.room_name, m.max_kwh, b.building_name, z.zone_name
                 FROM meter m
                 LEFT JOIN buildings b ON b.building_id = m.building_id
                 LEFT JOIN zones z ON z.zone_id = m.zone_id
                 WHERE ${filters.join(' AND ')}
             ), readings AS (
-                SELECT d.meter_id, d.date_keep, d.energy_kwh
+                SELECT d.meter_id, d.date_keep AS ts, d.energy_kwh AS kwh, 2 AS src
                 FROM actual_meter_data d
                 JOIN meter_scope ms ON ms.meter_id = d.meter_id
-                CROSS JOIN periods p
-                WHERE d.date_keep >= (p.previous_start::timestamp AT TIME ZONE 'Asia/Bangkok')
-                  AND d.date_keep < (p.next_start::timestamp AT TIME ZONE 'Asia/Bangkok')
-            ), usage AS (
-                SELECT r.meter_id,
-                    MAX(r.energy_kwh) FILTER (WHERE r.date_keep >= (p.previous_start::timestamp AT TIME ZONE 'Asia/Bangkok') AND r.date_keep < (p.current_start::timestamp AT TIME ZONE 'Asia/Bangkok')) AS prev_month,
-                    MIN(r.energy_kwh) FILTER (WHERE r.date_keep >= (p.previous_start::timestamp AT TIME ZONE 'Asia/Bangkok') AND r.date_keep < (p.current_start::timestamp AT TIME ZONE 'Asia/Bangkok')) AS prev_first,
-                    MAX(r.energy_kwh) FILTER (WHERE r.date_keep >= (p.current_start::timestamp AT TIME ZONE 'Asia/Bangkok') AND r.date_keep < (p.next_start::timestamp AT TIME ZONE 'Asia/Bangkok')) AS current_month,
-                    MIN(r.energy_kwh) FILTER (WHERE r.date_keep >= (p.current_start::timestamp AT TIME ZONE 'Asia/Bangkok') AND r.date_keep < (p.next_start::timestamp AT TIME ZONE 'Asia/Bangkok')) AS current_first
-                FROM readings r CROSS JOIN periods p
-                GROUP BY r.meter_id
+                WHERE d.date_keep >= ($1::date - 60)::timestamp AT TIME ZONE 'Asia/Bangkok'
+                  AND d.date_keep < ${b(3)}
+                  AND d.energy_kwh > 0
+                UNION ALL
+                SELECT COALESCE(rmm.meter_id, fallback_meter.meter_id), r.received_at, r.import_kwhr, 1 AS src
+                FROM meter_data_realtime r
+                LEFT JOIN realtime_meter_map rmm
+                  ON rmm.realtime_site_id = r.site_id
+                 AND rmm.realtime_address_id = r.address_id
+                 AND rmm.is_active = true
+                 AND (rmm.channel IS NULL OR rmm.channel = r.channel)
+                LEFT JOIN meter fallback_meter
+                  ON (fallback_meter.site_el = r.channel OR (fallback_meter.site_el::text = r.site_id::text AND fallback_meter.address::text = r.address_id::text))
+                 AND rmm.id IS NULL
+                WHERE r.received_at >= ($1::date - 60)::timestamp AT TIME ZONE 'Asia/Bangkok'
+                  AND r.received_at < ${b(3)}
+                  AND r.import_kwhr > 0
+                  AND COALESCE(rmm.meter_id, fallback_meter.meter_id) IN (SELECT meter_id FROM meter_scope)
+            ), at_cutoff_src AS (
+                SELECT meter_id, src,
+                    (ARRAY_AGG(kwh ORDER BY ts DESC) FILTER (WHERE ts < ${b(1)}))[1] AS r0,
+                    (ARRAY_AGG(kwh ORDER BY ts DESC) FILTER (WHERE ts < ${b(2)}))[1] AS r1,
+                    (ARRAY_AGG(kwh ORDER BY ts DESC))[1] AS r2,
+                    (ARRAY_AGG(kwh ORDER BY ts ASC))[1] AS first_kwh
+                FROM readings
+                GROUP BY meter_id, src
+            ), at_cutoff AS (
+                -- realtime (src 1) first, aggregated/manual data (src 2) as fallback — same priority as Energy Monthly
+                SELECT meter_id,
+                    (ARRAY_AGG(r0 ORDER BY src) FILTER (WHERE r0 IS NOT NULL))[1] AS r0,
+                    (ARRAY_AGG(r1 ORDER BY src) FILTER (WHERE r1 IS NOT NULL))[1] AS r1,
+                    (ARRAY_AGG(r2 ORDER BY src) FILTER (WHERE r2 IS NOT NULL))[1] AS r2,
+                    (ARRAY_AGG(first_kwh ORDER BY src) FILTER (WHERE first_kwh IS NOT NULL))[1] AS first_kwh
+                FROM at_cutoff_src
+                GROUP BY meter_id
             ), rows AS (
-                SELECT ms.*, to_char(p.previous_start, 'YYYY-MM') AS previous_period,
-                       to_char(p.current_start, 'YYYY-MM') AS current_period,
-                       COALESCE(u.prev_month, 0) AS prev_month,
-                       GREATEST(COALESCE(u.prev_month, 0) - COALESCE(u.prev_first, u.prev_month, 0), 0) AS prev_units,
-                       COALESCE(u.current_month, 0) AS current_month,
-                       GREATEST(COALESCE(u.current_month, 0) - COALESCE(u.current_first, u.current_month, 0), 0) AS current_units
-                FROM meter_scope ms CROSS JOIN periods p
-                LEFT JOIN usage u ON u.meter_id = ms.meter_id
+                SELECT ms.meter_id, ms.meter_code, ms.customer_name, ms.floor, ms.room_code, ms.room_name,
+                       ms.building_name, ms.zone_name,
+                       '${previous.month}' AS previous_period,
+                       '${current.month}' AS current_period,
+                       COALESCE(c.r1, 0) AS prev_month,
+                       COALESCE(${rolloverSql('c.r1', 'COALESCE(c.r0, c.first_kwh)', 'ms.max_kwh')}, 0) AS prev_units,
+                       COALESCE(c.r2, 0) AS current_month,
+                       COALESCE(${rolloverSql('c.r2', 'COALESCE(c.r1, c.first_kwh)', 'ms.max_kwh')}, 0) AS current_units
+                FROM meter_scope ms
+                LEFT JOIN at_cutoff c ON c.meter_id = ms.meter_id
             )
             SELECT rows.*,
                 CASE WHEN prev_units > 0 THEN ((current_units - prev_units) / prev_units) * 100 ELSE 0 END AS diff_percent,
@@ -160,7 +189,11 @@ export class ReportsService {
             dataParams
         );
         const total = Number(result.rows[0]?.full_count || 0);
-        return { data: result.rows.map(({ full_count, ...row }: any) => row), total, page, limit };
+        return {
+            data: result.rows.map(({ full_count, ...row }: any) => row),
+            total, page, limit,
+            periods: { previous, current, cutoffDay },
+        };
     }
 
     async getHistory(queryParams: any) {
@@ -190,35 +223,31 @@ export class ReportsService {
         const dataParams = [...params, limit, offset];
         const result = await query(
             `SELECT
-                to_char((d.date_keep AT TIME ZONE 'Asia/Bangkok')::date, 'YYYY-MM-DD') AS timestamp,
+                to_char(d.date_keep AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM-DD HH24:MI') AS timestamp,
                 to_char((d.date_keep AT TIME ZONE 'Asia/Bangkok')::date, 'YYYY-MM-DD') AS date,
                 m.meter_id, m.meter_code, m.meter_name,
-                ROUND(GREATEST(COALESCE(MAX(d.energy_kwh) - MIN(d.energy_kwh), 0), 0)::numeric, 3) AS kwh_used,
-                ROUND(COALESCE(MAX(d.energy_kwh), 0)::numeric, 3) AS kwh,
-                ROUND(COALESCE(MAX(d.energy_kw), 0)::numeric, 2) AS max_kw,
-                ROUND(COALESCE(AVG(d.energy_kw), 0)::numeric, 2) AS kw,
-                ROUND(COALESCE(AVG(d.energy_kva), 0)::numeric, 2) AS kva,
-                ROUND(COALESCE(AVG(d.energy_kvar), 0)::numeric, 2) AS kvar,
-                ROUND(COALESCE(AVG(d.energy_frequency), 0)::numeric, 2) AS frequency,
-                ROUND(COALESCE(AVG(d.energy_pf1), 0)::numeric, 3) AS pwl1,
-                ROUND(COALESCE(AVG(d.energy_pf2), 0)::numeric, 3) AS pwl2,
-                ROUND(COALESCE(AVG(d.energy_pf3), 0)::numeric, 3) AS pwl3,
-                ROUND(COALESCE(AVG(d.energy_volt_p1), 0)::numeric, 1) AS volt_p1,
-                ROUND(COALESCE(AVG(d.energy_volt_p2), 0)::numeric, 1) AS volt_p2,
-                ROUND(COALESCE(AVG(d.energy_volt_p3), 0)::numeric, 1) AS volt_p3,
-                ROUND(COALESCE(AVG(d.energy_volt_l1), 0)::numeric, 1) AS volt_l1,
-                ROUND(COALESCE(AVG(d.energy_volt_l2), 0)::numeric, 1) AS volt_l2,
-                ROUND(COALESCE(AVG(d.energy_volt_l3), 0)::numeric, 1) AS volt_l3,
-                ROUND(COALESCE(AVG(d.energy_amp1), 0)::numeric, 2) AS amp1,
-                ROUND(COALESCE(AVG(d.energy_amp2), 0)::numeric, 2) AS amp2,
-                ROUND(COALESCE(AVG(d.energy_amp3), 0)::numeric, 2) AS amp3,
-                COUNT(*)::int AS readings_count,
+                ROUND(COALESCE(d.energy_kwh, 0)::numeric, 3) AS kwh,
+                ROUND(COALESCE(d.energy_kw, 0)::numeric, 2) AS kw,
+                ROUND(COALESCE(d.energy_kva, 0)::numeric, 2) AS kva,
+                ROUND(COALESCE(d.energy_kvar, 0)::numeric, 2) AS kvar,
+                ROUND(COALESCE(d.energy_frequency, 0)::numeric, 2) AS frequency,
+                ROUND(COALESCE(d.energy_pf1, 0)::numeric, 3) AS pwl1,
+                ROUND(COALESCE(d.energy_pf2, 0)::numeric, 3) AS pwl2,
+                ROUND(COALESCE(d.energy_pf3, 0)::numeric, 3) AS pwl3,
+                ROUND(COALESCE(d.energy_volt_p1, 0)::numeric, 1) AS volt_p1,
+                ROUND(COALESCE(d.energy_volt_p2, 0)::numeric, 1) AS volt_p2,
+                ROUND(COALESCE(d.energy_volt_p3, 0)::numeric, 1) AS volt_p3,
+                ROUND(COALESCE(d.energy_volt_l1, 0)::numeric, 1) AS volt_l1,
+                ROUND(COALESCE(d.energy_volt_l2, 0)::numeric, 1) AS volt_l2,
+                ROUND(COALESCE(d.energy_volt_l3, 0)::numeric, 1) AS volt_l3,
+                ROUND(COALESCE(d.energy_amp1, 0)::numeric, 2) AS amp1,
+                ROUND(COALESCE(d.energy_amp2, 0)::numeric, 2) AS amp2,
+                ROUND(COALESCE(d.energy_amp3, 0)::numeric, 2) AS amp3,
                 COUNT(*) OVER()::int AS full_count
             FROM actual_meter_data d
             JOIN meter m ON m.meter_id = d.meter_id
             WHERE ${filters.join(' AND ')}
-            GROUP BY (d.date_keep AT TIME ZONE 'Asia/Bangkok')::date, m.meter_id, m.meter_code, m.meter_name
-            ORDER BY (d.date_keep AT TIME ZONE 'Asia/Bangkok')::date DESC, m.meter_code ASC
+            ORDER BY d.date_keep DESC, m.meter_code ASC
             LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
             dataParams
         );
@@ -547,7 +576,7 @@ export class ReportsService {
                 SELECT m.meter_id, m.meter_code, m.meter_name AS customer_name,
                        m.floor, m.room_code AS site_code,
                        COALESCE(m.room_name, z.zone_name, s.site_name) AS site_name,
-                       b.building_name
+                       b.building_name, m.max_kwh
                 FROM meter m
                 LEFT JOIN buildings b ON b.building_id = m.building_id
                 LEFT JOIN zones z ON z.zone_id = m.zone_id
@@ -563,19 +592,12 @@ export class ReportsService {
                 JOIN meter_scope ms ON ms.meter_id = d.meter_id
                 WHERE d.date_keep >= ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
                   AND d.date_keep < (($${endParam}::date + 1)::timestamp AT TIME ZONE 'Asia/Bangkok')
+                  AND d.energy_kwh > 0
             ),
-            realtime_mapped AS (
+            realtime_raw AS (
                 SELECT
                     COALESCE(rmm.meter_id, fallback_meter.meter_id) AS meter_id,
-                    date_trunc('hour', r.received_at) + (floor(extract(minute from r.received_at) / 15) * 15) * interval '1 minute' AS date_keep,
-                    COALESCE(r.import_kwhr, 0) AS energy_kwh,
-                    COALESCE(r.kw_3ph, 0) AS energy_kw,
-                    COALESCE(r.kvar_3ph, 0) AS energy_kvar,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY COALESCE(rmm.meter_id, fallback_meter.meter_id),
-                                     date_trunc('hour', r.received_at) + (floor(extract(minute from r.received_at) / 15) * 15) * interval '1 minute'
-                        ORDER BY r.received_at DESC, r.id DESC
-                    ) AS rn
+                    r.id, r.received_at, r.import_kwhr, r.kw_3ph, r.kvar_3ph
                 FROM meter_data_realtime r
                 LEFT JOIN realtime_meter_map rmm
                   ON rmm.realtime_site_id = r.site_id
@@ -585,40 +607,90 @@ export class ReportsService {
                 LEFT JOIN meter fallback_meter
                   ON (fallback_meter.site_el::text = r.channel OR (fallback_meter.site_el::text = r.site_id::text AND fallback_meter.address::text = r.address_id::text))
                  AND rmm.id IS NULL
-                WHERE r.received_at >= ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
+                WHERE r.received_at >= (($${startParam}::date - 60)::timestamp AT TIME ZONE 'Asia/Bangkok')
                   AND r.received_at < (($${endParam}::date + 1)::timestamp AT TIME ZONE 'Asia/Bangkok')
+                  AND r.import_kwhr > 0
                   AND COALESCE(rmm.meter_id, fallback_meter.meter_id) IN (SELECT meter_id FROM meter_scope)
             ),
-            combined_points AS (
-                SELECT meter_id, date_keep, energy_kwh, energy_kw, energy_kvar FROM actual_points
+            realtime_mapped AS (
+                SELECT
+                    meter_id,
+                    date_trunc('hour', received_at) + (floor(extract(minute from received_at) / 15) * 15) * interval '1 minute' AS date_keep,
+                    import_kwhr AS energy_kwh,
+                    COALESCE(kw_3ph, 0) AS energy_kw,
+                    COALESCE(kvar_3ph, 0) AS energy_kvar,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY meter_id,
+                                     date_trunc('hour', received_at) + (floor(extract(minute from received_at) / 15) * 15) * interval '1 minute'
+                        ORDER BY received_at DESC, id DESC
+                    ) AS rn
+                FROM realtime_raw
+                WHERE received_at >= ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
+            ),
+            -- Baseline = last valid reading before the period (reading at the previous cut-off)
+            baseline_candidates AS (
+                SELECT meter_id, received_at AS date_keep, import_kwhr AS energy_kwh FROM realtime_raw
+                WHERE received_at < ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
                 UNION ALL
-                SELECT meter_id, date_keep, energy_kwh, energy_kw, energy_kvar FROM realtime_mapped
+                SELECT d.meter_id, d.date_keep, d.energy_kwh
+                FROM actual_meter_data d
+                JOIN meter_scope ms ON ms.meter_id = d.meter_id
+                WHERE d.date_keep >= (($${startParam}::date - 60)::timestamp AT TIME ZONE 'Asia/Bangkok')
+                  AND d.date_keep < ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
+                  AND d.energy_kwh > 0
+            ),
+            baseline AS (
+                SELECT DISTINCT ON (meter_id) meter_id, date_keep, energy_kwh
+                FROM baseline_candidates
+                ORDER BY meter_id, date_keep DESC
+            ),
+            combined_points AS (
+                SELECT meter_id, date_keep, energy_kwh, energy_kw, energy_kvar, false AS is_base FROM actual_points
+                UNION ALL
+                SELECT meter_id, date_keep, energy_kwh, energy_kw, energy_kvar, false AS is_base FROM realtime_mapped
                 WHERE rn = 1
                   AND NOT EXISTS (
                       SELECT 1 FROM actual_points ap WHERE ap.meter_id = realtime_mapped.meter_id AND ap.date_keep = realtime_mapped.date_keep
                   )
+                UNION ALL
+                SELECT meter_id, date_keep, energy_kwh, 0, 0, true AS is_base FROM baseline
             ),
             points_tagged AS (
                 SELECT
-                    meter_id, date_keep, energy_kwh, energy_kw, energy_kvar,
-                    (EXTRACT(ISODOW FROM date_keep AT TIME ZONE 'Asia/Bangkok') BETWEEN 1 AND 5
-                     AND EXTRACT(HOUR FROM date_keep AT TIME ZONE 'Asia/Bangkok') >= 9
-                     AND EXTRACT(HOUR FROM date_keep AT TIME ZONE 'Asia/Bangkok') < 22) AS is_on_peak,
-                    LAG(energy_kwh) OVER (PARTITION BY meter_id ORDER BY date_keep) AS prev_kwh
-                FROM combined_points
+                    p.meter_id, p.date_keep, p.energy_kwh, p.energy_kw, p.energy_kvar, p.is_base, ms.max_kwh,
+                    (EXTRACT(ISODOW FROM p.date_keep AT TIME ZONE 'Asia/Bangkok') BETWEEN 1 AND 5
+                     AND EXTRACT(HOUR FROM p.date_keep AT TIME ZONE 'Asia/Bangkok') >= 9
+                     AND EXTRACT(HOUR FROM p.date_keep AT TIME ZONE 'Asia/Bangkok') < 22) AS is_on_peak,
+                    LAG(p.energy_kwh) OVER (PARTITION BY p.meter_id ORDER BY p.date_keep) AS prev_kwh
+                FROM combined_points p
+                JOIN meter_scope ms ON ms.meter_id = p.meter_id
+            ),
+            points_delta AS (
+                SELECT *,
+                    CASE
+                        -- roll-over / reset: negative difference → max_kwh + diff
+                        WHEN prev_kwh IS NOT NULL AND energy_kwh < prev_kwh AND COALESCE(max_kwh, 0) > 0
+                            THEN GREATEST(max_kwh + (energy_kwh - prev_kwh), 0)
+                        ELSE GREATEST(energy_kwh - prev_kwh, energy_kw * 0.25, 0)
+                    END AS delta
+                FROM points_tagged
             ),
             meter_aggs AS (
                 SELECT
                     meter_id,
-                    MIN(date_keep) AS start_date,
-                    MAX(date_keep) AS end_date,
-                    MIN(energy_kwh) AS start_reading,
-                    MAX(energy_kwh) AS end_reading,
-                    MAX(CASE WHEN is_on_peak THEN energy_kw ELSE 0 END) AS peak_demand_kw,
-                    SUM(CASE WHEN is_on_peak THEN GREATEST(energy_kwh - prev_kwh, energy_kw * 0.25, 0) ELSE 0 END) AS on_peak_delta,
-                    SUM(CASE WHEN NOT is_on_peak THEN GREATEST(energy_kwh - prev_kwh, energy_kw * 0.25, 0) ELSE 0 END) AS off_peak_delta,
-                    SUM(COALESCE(energy_kvar, 0) * 0.25) AS total_kvar
-                FROM points_tagged
+                    MIN(date_keep) FILTER (WHERE NOT is_base) AS start_date,
+                    MAX(date_keep) FILTER (WHERE NOT is_base) AS end_date,
+                    COALESCE(
+                        MAX(energy_kwh) FILTER (WHERE is_base),
+                        (ARRAY_AGG(energy_kwh ORDER BY date_keep ASC) FILTER (WHERE NOT is_base))[1]
+                    ) AS start_reading,
+                    (ARRAY_AGG(energy_kwh ORDER BY date_keep DESC) FILTER (WHERE NOT is_base))[1] AS end_reading,
+                    MAX(max_kwh) AS max_kwh,
+                    MAX(CASE WHEN is_on_peak AND NOT is_base THEN energy_kw ELSE 0 END) AS peak_demand_kw,
+                    SUM(CASE WHEN is_on_peak AND NOT is_base THEN delta ELSE 0 END) AS on_peak_delta,
+                    SUM(CASE WHEN NOT is_on_peak AND NOT is_base THEN delta ELSE 0 END) AS off_peak_delta,
+                    SUM(CASE WHEN NOT is_base THEN COALESCE(energy_kvar, 0) * 0.25 ELSE 0 END) AS total_kvar
+                FROM points_delta
                 GROUP BY meter_id
             )
             SELECT
@@ -647,7 +719,8 @@ export class ReportsService {
             const rawEndReading = Number(r.end_reading || 0);
             let onPeakKwh = Number(r.on_peak_kwh || 0);
             let offPeakKwh = Number(r.off_peak_kwh || 0);
-            let unitsUsed = rawEndReading > rawStartReading ? (rawEndReading - rawStartReading) : (onPeakKwh + offPeakKwh);
+            const rolled = rawStartReading > 0 && rawEndReading > 0 ? rolloverDelta(rawEndReading, rawStartReading, r.max_kwh) : null;
+            let unitsUsed = rolled !== null && rolled > 0 ? rolled : (onPeakKwh + offPeakKwh);
 
             if (unitsUsed > 0 && (onPeakKwh + offPeakKwh) > 0) {
                 const ratio = onPeakKwh / (onPeakKwh + offPeakKwh);
@@ -688,6 +761,8 @@ export class ReportsService {
                 start_reading: rawStartReading,
                 end_reading: rawEndReading,
                 units_used: unitsUsed,
+                max_kwh: r.max_kwh,
+                is_rollover: rawStartReading > 0 && rawEndReading > 0 && rawEndReading < rawStartReading,
                 on_peak_kwh: onPeakKwh,
                 on_peak_rate: onPeakRate,
                 on_peak_amount: onPeakAmount,
@@ -730,14 +805,13 @@ export class ReportsService {
     async getEnergyMonthlyReport(queryParams: any) {
         const { page, limit, offset } = parsePagination(queryParams);
         const { siteId, buildingId, zoneId, meterTypeId, meterId, search, mdb } = queryParams;
-        const now = new Date();
-        const year = parseInt(queryParams.year) || (queryParams.month?.includes('-') ? parseInt(queryParams.month.split('-')[0]) : now.getFullYear());
-        const month = parseInt(queryParams.month?.includes('-') ? queryParams.month.split('-')[1] : queryParams.month) || (now.getMonth() + 1);
-
-        const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
-        const lastDay = new Date(year, month, 0).getDate();
-        const endDate = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-        const monthStr = `${year}-${String(month).padStart(2, '0')}`;
+        // Billing cycle: start = reading at previous cut-off day, end = reading at this cut-off day
+        const { year, month } = parseYearMonth(queryParams);
+        const { cutoffDay } = await getBillingSettings();
+        const period = getBillingPeriod(year, month, cutoffDay);
+        const startDate = period.startDate;
+        const endDate = period.endDate;
+        const monthStr = period.month;
 
         const params: any[] = [];
         const meterFilters: string[] = ['m.is_active IS DISTINCT FROM false'];
@@ -782,6 +856,7 @@ export class ReportsService {
              AND rmm.id IS NULL
             WHERE r.received_at >= (($${startParam}::date - 60)::timestamp AT TIME ZONE 'Asia/Bangkok')
               AND r.received_at < (($${endParam}::date + 1)::timestamp AT TIME ZONE 'Asia/Bangkok')
+              AND r.import_kwhr > 0
         ), meter_scope AS (
             SELECT m.*, b.building_name, z.zone_name, s.site_name AS project_name
             FROM meter m
@@ -793,7 +868,7 @@ export class ReportsService {
             SELECT DISTINCT ON (m.meter_id)
                 m.meter_id, r.received_at AS start_date, r.import_kwhr AS start_reading
             FROM meter_scope m JOIN mapped r ON r.mapped_meter_id = m.meter_id
-            WHERE r.received_at <= ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
+            WHERE r.received_at < ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
             ORDER BY m.meter_id, r.received_at DESC, r.id DESC
         ), start_points_first AS (
             SELECT DISTINCT ON (m.meter_id)
@@ -813,7 +888,8 @@ export class ReportsService {
                 d.meter_id, d.date_keep AS start_date, d.energy_kwh AS start_reading
             FROM actual_meter_data d
             JOIN meter_scope m ON m.meter_id = d.meter_id
-            WHERE d.date_keep <= ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
+            WHERE d.date_keep < ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
+              AND d.energy_kwh > 0
             ORDER BY d.meter_id, d.date_keep DESC, d.id DESC
         ), actual_end AS (
             SELECT DISTINCT ON (d.meter_id)
@@ -821,6 +897,7 @@ export class ReportsService {
             FROM actual_meter_data d
             JOIN meter_scope m ON m.meter_id = d.meter_id
             WHERE d.date_keep < (($${endParam}::date + 1)::timestamp AT TIME ZONE 'Asia/Bangkok')
+              AND d.energy_kwh > 0
             ORDER BY d.meter_id, d.date_keep DESC, d.id DESC
         ), report_rows AS (
             SELECT
@@ -831,11 +908,16 @@ export class ReportsService {
                 COALESCE(spb.start_reading, act_s.start_reading, spf.start_reading, ep.end_reading, act_e.end_reading, 0) AS start_reading,
                 COALESCE(ep.end_date, act_e.end_date, $${endParam}::timestamp) AS end_date,
                 COALESCE(ep.end_reading, act_e.end_reading, spb.start_reading, act_s.start_reading, 0) AS end_reading,
-                GREATEST(
-                    COALESCE(ep.end_reading, act_e.end_reading, 0) -
-                    COALESCE(spb.start_reading, act_s.start_reading, spf.start_reading, ep.end_reading, act_e.end_reading, 0),
+                COALESCE(
+                    ${rolloverSql(
+                        'COALESCE(ep.end_reading, act_e.end_reading)',
+                        'COALESCE(spb.start_reading, act_s.start_reading, spf.start_reading, ep.end_reading, act_e.end_reading)',
+                        'm.max_kwh'
+                    )},
                     0
                 ) AS units_used,
+                COALESCE(COALESCE(ep.end_reading, act_e.end_reading) < COALESCE(spb.start_reading, act_s.start_reading, spf.start_reading), false) AS is_rollover,
+                m.max_kwh,
                 COALESCE(rate.unit_price, 4.15) AS unit_price,
                 COALESCE(rate.rate_mode, 'tiered') AS rate_mode,
                 COALESCE(rate.tier1_limit, 200.00) AS tier1_limit,
@@ -943,21 +1025,19 @@ export class ReportsService {
             page,
             limit,
             billingMonth: monthStr,
-            billingPeriod: { startDate, endDate },
+            billingPeriod: { startDate, endDate, prevCutoff: period.prevCutoff, cutoff: period.cutoff, cutoffDay },
         };
     }
 
     async getTouMonthlyReport(queryParams: any) {
         const { page, limit, offset } = parsePagination(queryParams);
         const { siteId, buildingId, zoneId, meterTypeId, meterId, search, mdb } = queryParams;
-        const now = new Date();
-        const year = parseInt(queryParams.year) || (queryParams.month?.includes('-') ? parseInt(queryParams.month.split('-')[0]) : now.getFullYear());
-        const month = parseInt(queryParams.month?.includes('-') ? queryParams.month.split('-')[1] : queryParams.month) || (now.getMonth() + 1);
-
-        const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
-        const lastDay = new Date(year, month, 0).getDate();
-        const endDate = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-        const monthStr = `${year}-${String(month).padStart(2, '0')}`;
+        const { year, month } = parseYearMonth(queryParams);
+        const { cutoffDay } = await getBillingSettings();
+        const period = getBillingPeriod(year, month, cutoffDay);
+        const startDate = period.startDate;
+        const endDate = period.endDate;
+        const monthStr = period.month;
 
         // Forward to getTouReport with exact month start and end dates
         const result = await this.getTouReport({
@@ -978,7 +1058,7 @@ export class ReportsService {
             ...result,
             data: rows,
             billingMonth: monthStr,
-            billingPeriod: { startDate, endDate },
+            billingPeriod: { startDate, endDate, prevCutoff: period.prevCutoff, cutoff: period.cutoff, cutoffDay },
         };
     }
 

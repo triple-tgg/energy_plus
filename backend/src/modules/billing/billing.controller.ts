@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { BillingService, DemandService, TouBillingService } from './billing.service';
 import { AuthRequest } from '../../types';
 import { successResponse, paginationHelper } from '../../utils/response';
+import { getBillingSettings, updateBillingSettings } from '../../utils/billingCycle';
 
 const billingSvc = new BillingService();
 const demandSvc = new DemandService();
@@ -19,6 +20,14 @@ export class BillingController {
     }
     async deleteBillingConfig(req: Request, res: Response, next: NextFunction) {
         try { await billingSvc.deleteBillingConfig(parseInt(req.params.id)); res.json(successResponse(null, 'Deleted')); } catch (e) { next(e); }
+    }
+
+    /** Global billing-cycle settings (cut-off day / วันตัดรอบ) */
+    async getBillingSettings(_req: Request, res: Response, next: NextFunction) {
+        try { res.json(successResponse(await getBillingSettings())); } catch (e) { next(e); }
+    }
+    async updateBillingSettings(req: AuthRequest, res: Response, next: NextFunction) {
+        try { res.json(successResponse(await updateBillingSettings(req.body?.cutoffDay, req.user?.userName ?? null), 'Updated')); } catch (e) { next(e); }
     }
 
     async getDemandConfigs(req: Request, res: Response, next: NextFunction) {
