@@ -2,6 +2,7 @@ import { query } from '../../config/database';
 import { aggregationConfig } from '../../config/aggregation';
 import { parsePagination } from '../../utils/pagination';
 import { parseSiteIds } from '../../utils/siteFilter';
+import { rolloverSql } from '../../utils/billingCycle';
 
 // มิเตอร์ MDB = meter_type "Power" + meter_sub_type "MDB" เท่านั้น (หน้า /dashboard/mdb)
 // ต้องใช้กับ alias `m` (ตาราง meter)
@@ -803,7 +804,7 @@ export class DashboardService {
             scoped AS (
                 SELECT
                     r.import_kwhr, r.received_at,
-                    m.meter_id, m.meter_code, m.meter_name, m.room_name,
+                    m.meter_id, m.meter_code, m.meter_name, m.room_name, m.max_kwh,
                     b.building_name, z.zone_name,
                     (r.received_at AT TIME ZONE 'Asia/Bangkok')::date AS day
                 FROM mapped_readings r
@@ -811,11 +812,14 @@ export class DashboardService {
                 LEFT JOIN buildings b ON b.building_id = m.building_id
                 LEFT JOIN zones z ON z.zone_id = m.zone_id
                 WHERE ${filters.join(' AND ')}
+                  AND r.import_kwhr > 0
             ),
             daily AS (
                 SELECT
                     meter_id, meter_code, meter_name, room_name, building_name, zone_name, day,
-                    MAX(import_kwhr) AS kwh,
+                    MAX(max_kwh) AS max_kwh,
+                    -- last reading of the day (not MAX: a roll-over inside the day would break MAX)
+                    (ARRAY_AGG(import_kwhr ORDER BY received_at DESC))[1] AS kwh,
                     MAX(received_at) AS received_at
                 FROM scoped
                 GROUP BY meter_id, meter_code, meter_name, room_name, building_name, zone_name, day
@@ -829,7 +833,8 @@ export class DashboardService {
                 meter_id, meter_code, meter_name, building_name, zone_name, room_name,
                 to_char(day, 'YYYY-MM-DD') AS date, received_at,
                 kwh,
-                GREATEST(kwh - COALESCE(prev_kwh, kwh), 0) AS consumption,
+                COALESCE(${rolloverSql('kwh', 'prev_kwh', 'max_kwh')}, 0) AS consumption,
+                COALESCE(kwh < prev_kwh, false) AS is_rollover,
                 COUNT(*) OVER() AS total_count
             FROM daily_delta
             ORDER BY meter_code, day

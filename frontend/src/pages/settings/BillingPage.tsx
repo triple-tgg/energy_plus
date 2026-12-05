@@ -6,6 +6,7 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import { useDialog } from '../../contexts/DialogContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { Zap, Clock, Coins, Info } from 'lucide-react';
+import BillingCycleCard from './BillingCycleCard';
 
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", monospace';
 
@@ -449,6 +450,8 @@ const BillingPage: React.FC = () => {
             </div>
 
             {successMsg && <div className="toast-success" style={{ marginBottom: 16 }}>✅ {successMsg}</div>}
+
+            <BillingCycleCard />
 
             {/* Tariff Tabs */}
             <div style={{ display: 'flex', gap: 8, marginBottom: 16, borderBottom: '2px solid var(--border)' }}>

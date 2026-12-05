@@ -11,6 +11,9 @@ router.post('/configs', authenticate, requireRole('admin'), c.createBillingConfi
 router.put('/configs/:id', authenticate, requireRole('admin'), c.updateBillingConfig);
 router.delete('/configs/:id', authenticate, requireRole('admin'), c.deleteBillingConfig);
 
+router.get('/settings', authenticate, c.getBillingSettings);
+router.put('/settings', authenticate, requireRole('admin'), c.updateBillingSettings);
+
 router.get('/demand', authenticate, c.getDemandConfigs);
 router.post('/demand', authenticate, requireRole('admin'), c.createDemandConfig);
 router.put('/demand/:id', authenticate, requireRole('admin'), c.updateDemandConfig);
