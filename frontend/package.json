@@ -1,6 +1,6 @@
 {
     "name": "energy-plus-frontend",
-    "version": "1.0.12",
+    "version": "1.0.13",
     "description": "EnergyPlus Frontend",
     "type": "module",
     "scripts": {
