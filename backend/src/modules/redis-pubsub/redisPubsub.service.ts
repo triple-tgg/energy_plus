@@ -332,7 +332,7 @@ export const getLatestRealtimeData = async (filters?: { siteId?: number | number
                 r.hz, r.import_kwhr,
                 r.device_datetime, r.received_at
             FROM meter_data_realtime r
-            WHERE r.received_at >= NOW() - INTERVAL '2 days'
+            WHERE r.received_at >= NOW() - INTERVAL '15 minutes'
         ),
         latest_readings AS (
             SELECT DISTINCT ON (r.realtime_site_id, r.realtime_address_id)
@@ -390,8 +390,8 @@ export const getLatestRealtimeData = async (filters?: { siteId?: number | number
             COALESCE(la.energy_kwh, lr.import_kwhr, 0) AS import_kwhr,
             COALESCE(la.date_keep, lr.device_datetime, lr.received_at) AS device_datetime,
             COALESCE(la.date_keep, lr.received_at, lr.device_datetime) AS received_at,
-            COALESCE(la.date_keep, lnr.last_nonzero_datetime, lna.last_actual_nonzero_datetime, lr.device_datetime) AS last_nonzero_datetime,
-            COALESCE(la.date_keep, lnr.last_nonzero_received_at, lna.last_actual_nonzero_datetime, lr.received_at) AS last_nonzero_received_at,
+            COALESCE(la.date_keep, lnr.last_nonzero_datetime, lr.device_datetime) AS last_nonzero_datetime,
+            COALESCE(la.date_keep, lnr.last_nonzero_received_at, lr.received_at) AS last_nonzero_received_at,
             CASE WHEN (
                 COALESCE(la.energy_volt_p1, lr.vl1, 0) = 0 AND COALESCE(la.energy_volt_p2, lr.vl2, 0) = 0 AND COALESCE(la.energy_volt_p3, lr.vl3, 0) = 0
                 AND COALESCE(la.energy_amp1, lr.il1, 0) = 0 AND COALESCE(la.energy_amp2, lr.il2, 0) = 0 AND COALESCE(la.energy_amp3, lr.il3, 0) = 0
@@ -426,20 +426,6 @@ export const getLatestRealtimeData = async (filters?: { siteId?: number | number
             ORDER BY d.date_keep DESC
             LIMIT 1
         ) la ON true
-        LEFT JOIN LATERAL (
-            SELECT d.date_keep AS last_actual_nonzero_datetime
-            FROM actual_meter_data d
-            WHERE d.meter_id = m.meter_id
-              AND d.date_keep >= NOW() - INTERVAL '30 days'
-              AND (
-                  COALESCE(d.energy_kwh, 0) > 0
-                  OR COALESCE(d.energy_kw, 0) > 0
-                  OR COALESCE(d.energy_volt_p1, 0) > 0
-                  OR COALESCE(d.energy_amp1, 0) > 0
-              )
-            ORDER BY d.date_keep DESC
-            LIMIT 1
-        ) lna ON true
         ORDER BY m.site_name, m.building_name, COALESCE(m.floor, '0'), m.meter_code`,
         params
     );

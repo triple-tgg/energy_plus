@@ -785,56 +785,86 @@ const RealtimePage: React.FC = () => {
     // Track previous timestamps for flash detection
     const previousTimestamps = useRef<Record<string, string>>({});
     const latestReqSeqRef = useRef(0);
+    const latestInFlightRef = useRef(false);
     const chartReqSeqRef = useRef(0);
     const alertsReqSeqRef = useRef(0);
 
-    // Load sites, buildings & zones once on mount
+    // Load sites, buildings & zones independently so one failure doesn't empty all dropdowns
     useEffect(() => {
         (async () => {
             try {
                 const { sitesApi } = await import('../../api/client');
-                const [sitesRes, buildingsRes, zonesRes] = await Promise.all([
+                const [sitesRes, buildingsRes, zonesRes] = await Promise.allSettled([
                     sitesApi.getAll({ limit: 100, activeOnly: true }),
                     sitesApi.getAllBuildings({ limit: 200 }),
                     sitesApi.getZones({ limit: 500 }),
                 ]);
-                const sites = sitesRes.data?.data || [];
-                setSiteOptions(sites.map((s: any) => ({
-                    id: s.site_id,
-                    nameTh: s.site_name_th || s.site_name,
-                    nameEn: s.site_name_en || s.site_name,
-                    name: s.site_name,
-                })));
-                const buildings = buildingsRes.data?.data || [];
-                setAllBuildings(buildings.map((b: any) => ({
-                    id: b.building_id,
-                    nameTh: b.building_name_th || b.building_name,
-                    nameEn: b.building_name_en || b.building_name,
-                    name: b.building_name,
-                    site_id: b.site_id,
-                })));
-                const zones = zonesRes.data?.data || [];
-                setAllZones(zones.map((z: any) => ({
-                    id: z.zone_id,
-                    nameTh: z.zone_name_th || z.zone_name,
-                    nameEn: z.zone_name_en || z.zone_name,
-                    name: z.zone_name,
-                    building_id: z.building_id,
-                })));
+                if (sitesRes.status === 'fulfilled') {
+                    const sites = sitesRes.value.data?.data || [];
+                    setSiteOptions(sites.map((s: any) => ({
+                        id: s.site_id,
+                        nameTh: s.site_name_th || s.site_name,
+                        nameEn: s.site_name_en || s.site_name,
+                        name: s.site_name,
+                    })));
+                }
+                if (buildingsRes.status === 'fulfilled') {
+                    const buildings = buildingsRes.value.data?.data || [];
+                    setAllBuildings(buildings.map((b: any) => ({
+                        id: b.building_id,
+                        nameTh: b.building_name_th || b.building_name,
+                        nameEn: b.building_name_en || b.building_name,
+                        name: b.building_name,
+                        site_id: b.site_id,
+                    })));
+                }
+                if (zonesRes.status === 'fulfilled') {
+                    const zones = zonesRes.value.data?.data || [];
+                    setAllZones(zones.map((z: any) => ({
+                        id: z.zone_id,
+                        nameTh: z.zone_name_th || z.zone_name,
+                        nameEn: z.zone_name_en || z.zone_name,
+                        name: z.zone_name,
+                        building_id: z.building_id,
+                    })));
+                }
             } catch (err) {
                 console.error('Failed to load sites/buildings/zones for filter:', err);
             }
         })();
     }, []);
 
+    // Fallback site/building/zone options derived from loaded meters when master list hasn't loaded yet
+    const effectiveSiteOptions = React.useMemo(() => {
+        if (siteOptions.length > 0) return siteOptions;
+        const map = new Map<number, { id: number; nameTh: string; nameEn: string; name: string }>();
+        meters.forEach(m => {
+            if (m.site_id && !map.has(m.site_id)) {
+                const name = m.site_name || `Site ${m.site_id}`;
+                map.set(m.site_id, { id: m.site_id, nameTh: name, nameEn: name, name });
+            }
+        });
+        return Array.from(map.values());
+    }, [siteOptions, meters]);
+
     // Building options filtered by selected site
     const buildingOptions = React.useMemo(() => {
-        const list = selectedSiteId ? allBuildings.filter(b => b.site_id === selectedSiteId) : allBuildings;
+        const source = allBuildings.length > 0 ? allBuildings : (() => {
+            const map = new Map<number, { id: number; nameTh: string; nameEn: string; name: string; site_id: number }>();
+            meters.forEach(m => {
+                if (m.building_id && !map.has(m.building_id)) {
+                    const name = m.building_name || `Building ${m.building_id}`;
+                    map.set(m.building_id, { id: m.building_id, nameTh: name, nameEn: name, name, site_id: m.site_id });
+                }
+            });
+            return Array.from(map.values());
+        })();
+        const list = selectedSiteId ? source.filter(b => b.site_id === selectedSiteId) : source;
         return list.map(b => ({
             id: b.id,
             name: language === 'en' ? (b.nameEn || b.name) : (b.nameTh || b.name),
         }));
-    }, [allBuildings, selectedSiteId, language]);
+    }, [allBuildings, meters, selectedSiteId, language]);
 
     // Floor options extracted from meters & filtered by site/building
     const floorOptions = React.useMemo(() => {
@@ -888,7 +918,9 @@ const RealtimePage: React.FC = () => {
 
     // Fetch latest meter data
     const fetchLatestData = useCallback(async (isInitial = false) => {
+        if (!isInitial && latestInFlightRef.current) return;
         const reqSeq = ++latestReqSeqRef.current;
+        latestInFlightRef.current = true;
         // Only show "syncing" on initial load to prevent flickering every 5s
         if (isInitial) setDbSyncStatus('syncing');
         try {
@@ -954,6 +986,10 @@ const RealtimePage: React.FC = () => {
             console.error('Failed to poll latest realtime data:', error);
             setDbSyncStatus('error');
             setInitialLoading(false);
+        } finally {
+            if (reqSeq === latestReqSeqRef.current) {
+                latestInFlightRef.current = false;
+            }
         }
     }, [selectedSiteId, selectedBuildingId, selectedFloor, selectedZoneId]);
 
@@ -1180,7 +1216,7 @@ const RealtimePage: React.FC = () => {
                         }}
                     >
                         <option value="">{t('ทุกสาขา', 'All Sites')}</option>
-                        {siteOptions.map(s => (
+                        {effectiveSiteOptions.map(s => (
                             <option key={s.id} value={s.id}>{language === 'en' ? (s.nameEn || s.name) : (s.nameTh || s.name)}</option>
                         ))}
                     </select>
