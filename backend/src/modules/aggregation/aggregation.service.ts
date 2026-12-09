@@ -197,8 +197,24 @@ export class AggregationService {
                                     COALESCE(rmm.meter_id, m.meter_id),
                                     date_trunc('hour', r.received_at)
                                       + (floor(extract(minute from r.received_at) / $3::int) * $3::int) * interval '1 minute'
-                                ORDER BY r.received_at DESC, r.id DESC
-                            ) AS latest_rank
+                                ORDER BY
+                                    (CASE WHEN (
+                                        COALESCE(r.vl1, 0) > 0 OR COALESCE(r.vl2, 0) > 0 OR COALESCE(r.vl3, 0) > 0
+                                        OR COALESCE(r.hz, 0) > 0 OR COALESCE(r.kw_3ph, 0) <> 0 OR COALESCE(r.kva_3ph, 0) > 0
+                                    ) THEN 0 ELSE 1 END) ASC,
+                                    r.received_at DESC,
+                                    r.id DESC
+                            ) AS latest_rank,
+                            row_number() OVER (
+                                PARTITION BY
+                                    COALESCE(rmm.meter_id, m.meter_id),
+                                    date_trunc('hour', r.received_at)
+                                      + (floor(extract(minute from r.received_at) / $3::int) * $3::int) * interval '1 minute'
+                                ORDER BY
+                                    (CASE WHEN COALESCE(r.import_kwhr, 0) > 0 THEN 0 ELSE 1 END) ASC,
+                                    r.received_at DESC,
+                                    r.id DESC
+                            ) AS kwh_rank
                         FROM meter_data_realtime r
                         LEFT JOIN realtime_meter_map rmm
                           ON rmm.realtime_site_id = r.site_id
@@ -232,17 +248,21 @@ export class AggregationService {
                             latest.pf1 AS energy_pf1,
                             latest.pf2 AS energy_pf2,
                             latest.pf3 AS energy_pf3,
-                            latest.import_kwhr AS energy_kwh,
+                            COALESCE(kwh_src.import_kwhr, latest.import_kwhr) AS energy_kwh,
                             CASE
                                 WHEN mt_info.meter_type_id = 2
                                   OR COALESCE(mt_info.meter_type_name, '') ILIKE '%water%'
                                   OR COALESCE(mt_info.meter_type_name, '') ILIKE '%wtr%'
                                   OR COALESCE(mt_info.meter_type_name, '') ILIKE '%น้ำ%'
-                                THEN latest.import_kwhr
+                                THEN COALESCE(kwh_src.import_kwhr, latest.import_kwhr)
                                 ELSE NULL
                             END AS water_value,
                             counts.rows_read
                         FROM raw latest
+                        LEFT JOIN raw kwh_src
+                          ON kwh_src.meter_id = latest.meter_id
+                         AND kwh_src.date_keep = latest.date_keep
+                         AND kwh_src.kwh_rank = 1
                         LEFT JOIN meter m_info ON m_info.meter_id = latest.meter_id
                         LEFT JOIN meter_type mt_info ON mt_info.meter_type_id = m_info.meter_type_id
                         JOIN (

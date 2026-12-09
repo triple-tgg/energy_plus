@@ -40,7 +40,7 @@ const navGroups: NavGroup[] = [
         titleTh: 'แดชบอร์ด',
         icon: LayoutDashboard,
         items: [
-            { labelEn: 'Meter Dashboard', labelTh: 'แดชบอร์ดมิเตอร์', path: '/dashboard/zone', icon: MapPinned, permissionKey: 'dashboard' },
+            { labelEn: 'Realtime Dashboard', labelTh: 'แดชบอร์ดเรียลไทม์', path: '/dashboard/zone', icon: MapPinned, permissionKey: 'dashboard' },
             { labelEn: 'MDB Dashboard', labelTh: 'แดชบอร์ด MDB', path: '/dashboard/mdb', icon: Gauge, permissionKey: 'dashboard' },
             { labelEn: 'Demand Dashboard', labelTh: 'แดชบอร์ดดีมานด์พีค', path: '/dashboard/demand', icon: TrendingDown, permissionKey: 'dashboard' },
             { labelEn: 'Harmonic Dashboard', labelTh: 'แดชบอร์ดฮาร์มอนิก', path: '/dashboard/harmonics', icon: AudioWaveform, permissionKey: 'dashboard' },
@@ -51,7 +51,7 @@ const navGroups: NavGroup[] = [
         titleTh: 'การตรวจสอบระบบ',
         icon: Radio,
         items: [
-            { labelEn: 'Realtime Data', labelTh: 'ข้อมูลเรียลไทม์', path: '/monitoring/realtime', icon: Activity, permissionKey: 'monitoring' },
+            { labelEn: 'Meter Dashboard', labelTh: 'แดชบอร์ดมิเตอร์', path: '/monitoring/realtime', icon: Activity, permissionKey: 'monitoring' },
             { labelEn: 'Layout Diagram', labelTh: 'แผนผังระบบไฟฟ้า', path: '/monitoring/layout', icon: Network, permissionKey: 'monitoring' },
             // { labelEn: 'Demand Peak Forecast', labelTh: 'คาดการณ์ดีมานด์สูงสุด', path: '/monitoring/demand-peak', icon: Zap, permissionKey: 'monitoring' },
         ],
