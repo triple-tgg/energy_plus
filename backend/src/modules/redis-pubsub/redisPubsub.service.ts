@@ -293,8 +293,34 @@ export const getLatestRealtimeData = async (filters?: { siteId?: number | number
     }
 
     const result = await pool.query(
-        `WITH latest_readings AS (
-            SELECT DISTINCT ON (r.site_id, r.address_id)
+        `WITH meter_scope AS (
+            SELECT
+                m.meter_id, m.meter_code, m.meter_name, m.room_code, m.room_name,
+                m.site_id, m.building_id, m.zone_id, m.floor, m.loop_id,
+                m.status AS meter_status, m.is_active,
+                m.meter_type_id, mt.meter_type_name, mt.icon_name,
+                m.meter_sub_type_id, mst.sub_type_name,
+                m.site_el, m.address,
+                s.site_name,
+                b.building_name,
+                z.zone_name,
+                rmm.id AS rmm_id,
+                rmm.realtime_site_id AS rmm_site_id,
+                rmm.realtime_address_id AS rmm_address_id
+            FROM meter m
+            LEFT JOIN realtime_meter_map rmm
+                ON rmm.meter_id = m.meter_id
+               AND rmm.is_active = true
+            LEFT JOIN meter_type mt ON m.meter_type_id = mt.meter_type_id
+            LEFT JOIN meter_sub_type mst ON m.meter_sub_type_id = mst.meter_sub_type_id
+            LEFT JOIN sites s ON m.site_id = s.site_id
+            LEFT JOIN buildings b ON m.building_id = b.building_id
+            LEFT JOIN zones z ON m.zone_id = z.zone_id
+            WHERE m.is_active IS DISTINCT FROM false
+                ${whereClause}
+        ),
+        recent_rt AS (
+            SELECT
                 r.id, r.channel, r.site_id AS realtime_site_id, r.address_id AS realtime_address_id,
                 r.device, r.code, r.type,
                 r.vl1, r.vl2, r.vl3, r.vl12, r.vl23, r.vl31,
@@ -306,65 +332,35 @@ export const getLatestRealtimeData = async (filters?: { siteId?: number | number
                 r.hz, r.import_kwhr,
                 r.device_datetime, r.received_at
             FROM meter_data_realtime r
-            ORDER BY r.site_id, r.address_id, r.device_datetime DESC
+            WHERE r.received_at >= NOW() - INTERVAL '2 days'
+        ),
+        latest_readings AS (
+            SELECT DISTINCT ON (r.realtime_site_id, r.realtime_address_id)
+                r.*
+            FROM recent_rt r
+            ORDER BY r.realtime_site_id, r.realtime_address_id, r.device_datetime DESC
         ),
         latest_nonzero_realtime AS (
-            SELECT DISTINCT ON (r.site_id, r.address_id)
-                r.channel, r.site_id AS realtime_site_id, r.address_id AS realtime_address_id,
+            SELECT DISTINCT ON (r.realtime_site_id, r.realtime_address_id)
+                r.channel, r.realtime_site_id, r.realtime_address_id,
                 r.device_datetime AS last_nonzero_datetime,
                 r.received_at AS last_nonzero_received_at
-            FROM meter_data_realtime r
+            FROM recent_rt r
             WHERE COALESCE(r.vl1,0) > 0 OR COALESCE(r.vl2,0) > 0 OR COALESCE(r.vl3,0) > 0
                OR COALESCE(r.il1,0) > 0 OR COALESCE(r.il2,0) > 0 OR COALESCE(r.il3,0) > 0
                OR COALESCE(r.kw_3ph,0) > 0 OR COALESCE(r.kva_3ph,0) > 0
                OR COALESCE(r.hz,0) > 0 OR COALESCE(r.import_kwhr,0) > 0
-            ORDER BY r.site_id, r.address_id, r.device_datetime DESC
-        ),
-        latest_actual AS (
-            SELECT DISTINCT ON (d.meter_id)
-                d.meter_id,
-                d.date_keep,
-                d.energy_kwh,
-                d.energy_kw,
-                d.energy_kva,
-                d.energy_kvar,
-                d.energy_frequency,
-                d.energy_volt_p1,
-                d.energy_volt_p2,
-                d.energy_volt_p3,
-                d.energy_volt_l1,
-                d.energy_volt_l2,
-                d.energy_volt_l3,
-                d.energy_amp1,
-                d.energy_amp2,
-                d.energy_amp3,
-                d.energy_pf1,
-                d.energy_pf2,
-                d.energy_pf3,
-                d.status
-            FROM actual_meter_data d
-            ORDER BY d.meter_id, d.date_keep DESC
-        ),
-        latest_nonzero_actual AS (
-            SELECT DISTINCT ON (d.meter_id)
-                d.meter_id,
-                d.date_keep AS last_actual_nonzero_datetime
-            FROM actual_meter_data d
-            WHERE COALESCE(d.energy_kwh, 0) > 0
-               OR COALESCE(d.energy_kw, 0) > 0
-               OR COALESCE(d.energy_volt_p1, 0) > 0
-               OR COALESCE(d.energy_amp1, 0) > 0
-            ORDER BY d.meter_id, d.date_keep DESC
+            ORDER BY r.realtime_site_id, r.realtime_address_id, r.device_datetime DESC
         )
         SELECT
             m.meter_id, m.meter_code, m.meter_name, m.room_code, m.room_name,
             m.site_id, m.building_id, m.zone_id, m.floor, m.loop_id,
-            m.status AS meter_status, m.is_active,
-            m.meter_type_id, mt.meter_type_name, mt.icon_name,
-            m.meter_sub_type_id, mst.sub_type_name,
-            s.site_name,
-            b.building_name,
-            z.zone_name,
+            m.meter_status, m.is_active,
+            m.meter_type_id, m.meter_type_name, m.icon_name,
+            m.meter_sub_type_id, m.sub_type_name,
+            m.site_name,
+            m.building_name,
+            m.zone_name,
             lr.id, lr.channel, lr.device, lr.code, lr.type,
             COALESCE(la.energy_volt_p1, lr.vl1, 0) AS vl1,
             COALESCE(la.energy_volt_p2, lr.vl2, 0) AS vl2,
@@ -411,28 +407,40 @@ export const getLatestRealtimeData = async (filters?: { siteId?: number | number
             CASE WHEN (lr.received_at >= NOW() - INTERVAL '2 minutes' OR lr.device_datetime >= NOW() - INTERVAL '2 minutes') THEN true ELSE false END AS is_online_stream,
             lr.received_at AS realtime_received_at,
             la.date_keep AS actual_date_keep
-        FROM meter m
-        LEFT JOIN realtime_meter_map rmm
-            ON rmm.meter_id = m.meter_id
-           AND rmm.is_active = true
+        FROM meter_scope m
         LEFT JOIN latest_readings lr
-            ON (rmm.id IS NOT NULL AND lr.realtime_site_id = rmm.realtime_site_id AND lr.realtime_address_id = rmm.realtime_address_id)
-            OR (rmm.id IS NULL AND (lr.channel = m.site_el::text OR (lr.realtime_site_id::text = m.site_el::text AND lr.realtime_address_id::text = m.address::text)))
+            ON (m.rmm_id IS NOT NULL AND lr.realtime_site_id = m.rmm_site_id AND lr.realtime_address_id = m.rmm_address_id)
+            OR (m.rmm_id IS NULL AND (lr.channel = m.site_el::text OR (lr.realtime_site_id::text = m.site_el::text AND lr.realtime_address_id::text = m.address::text)))
         LEFT JOIN latest_nonzero_realtime lnr
-            ON (rmm.id IS NOT NULL AND lnr.realtime_site_id = rmm.realtime_site_id AND lnr.realtime_address_id = rmm.realtime_address_id)
-            OR (rmm.id IS NULL AND (lnr.channel = m.site_el::text OR (lnr.realtime_site_id::text = m.site_el::text AND lnr.realtime_address_id::text = m.address::text)))
-        LEFT JOIN latest_actual la
-            ON la.meter_id = m.meter_id
-        LEFT JOIN latest_nonzero_actual lna
-            ON lna.meter_id = m.meter_id
-        LEFT JOIN meter_type mt ON m.meter_type_id = mt.meter_type_id
-        LEFT JOIN meter_sub_type mst ON m.meter_sub_type_id = mst.meter_sub_type_id
-        LEFT JOIN sites s ON m.site_id = s.site_id
-        LEFT JOIN buildings b ON m.building_id = b.building_id
-        LEFT JOIN zones z ON m.zone_id = z.zone_id
-        WHERE m.is_active IS DISTINCT FROM false
-            ${whereClause}
-        ORDER BY s.site_name, b.building_name, COALESCE(m.floor, '0'), m.meter_code`,
+            ON (m.rmm_id IS NOT NULL AND lnr.realtime_site_id = m.rmm_site_id AND lnr.realtime_address_id = m.rmm_address_id)
+            OR (m.rmm_id IS NULL AND (lnr.channel = m.site_el::text OR (lnr.realtime_site_id::text = m.site_el::text AND lnr.realtime_address_id::text = m.address::text)))
+        LEFT JOIN LATERAL (
+            SELECT
+                d.meter_id, d.date_keep, d.energy_kwh, d.energy_kw, d.energy_kva, d.energy_kvar,
+                d.energy_frequency, d.energy_volt_p1, d.energy_volt_p2, d.energy_volt_p3,
+                d.energy_volt_l1, d.energy_volt_l2, d.energy_volt_l3,
+                d.energy_amp1, d.energy_amp2, d.energy_amp3,
+                d.energy_pf1, d.energy_pf2, d.energy_pf3, d.status
+            FROM actual_meter_data d
+            WHERE d.meter_id = m.meter_id
+            ORDER BY d.date_keep DESC
+            LIMIT 1
+        ) la ON true
+        LEFT JOIN LATERAL (
+            SELECT d.date_keep AS last_actual_nonzero_datetime
+            FROM actual_meter_data d
+            WHERE d.meter_id = m.meter_id
+              AND d.date_keep >= NOW() - INTERVAL '30 days'
+              AND (
+                  COALESCE(d.energy_kwh, 0) > 0
+                  OR COALESCE(d.energy_kw, 0) > 0
+                  OR COALESCE(d.energy_volt_p1, 0) > 0
+                  OR COALESCE(d.energy_amp1, 0) > 0
+              )
+            ORDER BY d.date_keep DESC
+            LIMIT 1
+        ) lna ON true
+        ORDER BY m.site_name, m.building_name, COALESCE(m.floor, '0'), m.meter_code`,
         params
     );
     return result.rows;
