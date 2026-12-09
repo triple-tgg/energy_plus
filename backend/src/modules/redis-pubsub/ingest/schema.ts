@@ -21,25 +21,34 @@ export const ensureRealtimeIngestSchema = (): Promise<void> => {
             throw new Error('meter_data_realtime does not exist (run migrate-and-seed first)');
         }
 
-        await pool.query(`
-            ALTER TABLE meter_data_realtime
-                ADD COLUMN IF NOT EXISTS datatype       VARCHAR(30),
-                ADD COLUMN IF NOT EXISTS source_channel VARCHAR(100),
-                -- Latest HD33 spectra for the same physical meter.  The arrays are kept
-                -- as JSON because each HD33 payload has 3 phases x H2..H33 values.
-                ADD COLUMN IF NOT EXISTS harmonics_vl   JSONB,
-                ADD COLUMN IF NOT EXISTS harmonics_vll  JSONB,
-                ADD COLUMN IF NOT EXISTS harmonics_il   JSONB,
-                ADD COLUMN IF NOT EXISTS thd_vl1  DECIMAL(8,2),
-                ADD COLUMN IF NOT EXISTS thd_vl2  DECIMAL(8,2),
-                ADD COLUMN IF NOT EXISTS thd_vl3  DECIMAL(8,2),
-                ADD COLUMN IF NOT EXISTS thd_vl12 DECIMAL(8,2),
-                ADD COLUMN IF NOT EXISTS thd_vl23 DECIMAL(8,2),
-                ADD COLUMN IF NOT EXISTS thd_vl31 DECIMAL(8,2),
-                ADD COLUMN IF NOT EXISTS thd_il1  DECIMAL(8,2),
-                ADD COLUMN IF NOT EXISTS thd_il2  DECIMAL(8,2),
-                ADD COLUMN IF NOT EXISTS thd_il3  DECIMAL(8,2)
-        `);
+        const alterClient = await pool.connect();
+        try {
+            await alterClient.query(`SET lock_timeout = '2000'`);
+            await alterClient.query(`
+                ALTER TABLE meter_data_realtime
+                    ADD COLUMN IF NOT EXISTS datatype       VARCHAR(30),
+                    ADD COLUMN IF NOT EXISTS source_channel VARCHAR(100),
+                    -- Latest HD33 spectra for the same physical meter.  The arrays are kept
+                    -- as JSON because each HD33 payload has 3 phases x H2..H33 values.
+                    ADD COLUMN IF NOT EXISTS harmonics_vl   JSONB,
+                    ADD COLUMN IF NOT EXISTS harmonics_vll  JSONB,
+                    ADD COLUMN IF NOT EXISTS harmonics_il   JSONB,
+                    ADD COLUMN IF NOT EXISTS thd_vl1  DECIMAL(8,2),
+                    ADD COLUMN IF NOT EXISTS thd_vl2  DECIMAL(8,2),
+                    ADD COLUMN IF NOT EXISTS thd_vl3  DECIMAL(8,2),
+                    ADD COLUMN IF NOT EXISTS thd_vl12 DECIMAL(8,2),
+                    ADD COLUMN IF NOT EXISTS thd_vl23 DECIMAL(8,2),
+                    ADD COLUMN IF NOT EXISTS thd_vl31 DECIMAL(8,2),
+                    ADD COLUMN IF NOT EXISTS thd_il1  DECIMAL(8,2),
+                    ADD COLUMN IF NOT EXISTS thd_il2  DECIMAL(8,2),
+                    ADD COLUMN IF NOT EXISTS thd_il3  DECIMAL(8,2)
+            `);
+        } catch (err: any) {
+            console.warn('⚠️  meter_data_realtime ALTER skipped (lock busy):', err.message);
+        } finally {
+            await alterClient.query(`RESET lock_timeout`).catch(() => {});
+            alterClient.release();
+        }
 
         await pool.query(`
             CREATE TABLE IF NOT EXISTS meter_max_demand_realtime (
