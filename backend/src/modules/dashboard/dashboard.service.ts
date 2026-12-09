@@ -765,17 +765,23 @@ export class DashboardService {
         const rtDateFilters: string[] = [];
         const actualDateFilters: string[] = [];
         const dailyDateFilters: string[] = [];
+        let startTsExpr: string;
+        let startDateExpr: string;
         if (startDate) {
             params.push(startDate);
             const p = `$${params.length}`;
-            rtDateFilters.push(`r.received_at >= (${p}::date::timestamp AT TIME ZONE 'Asia/Bangkok')`);
-            actualDateFilters.push(`d.date_keep >= (${p}::date::timestamp AT TIME ZONE 'Asia/Bangkok')`);
-            dailyDateFilters.push(`dd.date_keep >= ${p}::date`);
+            startTsExpr = `(${p}::date::timestamp AT TIME ZONE 'Asia/Bangkok')`;
+            startDateExpr = `${p}::date`;
+            rtDateFilters.push(`r.received_at >= ${startTsExpr}`);
+            actualDateFilters.push(`d.date_keep >= ${startTsExpr}`);
+            dailyDateFilters.push(`dd.date_keep >= ${startDateExpr}`);
         } else {
             // ค่าเริ่มต้น: ต้นวันนี้ (กันการสแกนข้อมูลทั้งชุดถ้าไม่ได้ส่งช่วงวันมา)
-            rtDateFilters.push(`r.received_at >= date_trunc('day', NOW() AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok'`);
-            actualDateFilters.push(`d.date_keep >= date_trunc('day', NOW() AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok'`);
-            dailyDateFilters.push(`dd.date_keep >= (NOW() AT TIME ZONE 'Asia/Bangkok')::date`);
+            startTsExpr = `date_trunc('day', NOW() AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok'`;
+            startDateExpr = `(NOW() AT TIME ZONE 'Asia/Bangkok')::date`;
+            rtDateFilters.push(`r.received_at >= ${startTsExpr}`);
+            actualDateFilters.push(`d.date_keep >= ${startTsExpr}`);
+            dailyDateFilters.push(`dd.date_keep >= ${startDateExpr}`);
         }
         if (endDate) {
             params.push(endDate);
@@ -849,21 +855,76 @@ export class DashboardService {
                 WHERE ${dailyDateFilters.join(' AND ')}
                   AND dd.total_kwh > 0
             ),
+            daily_first AS (
+                SELECT DISTINCT ON (ar.meter_id, ar.day)
+                    ar.meter_id, ar.day, ar.kwh AS first_kwh
+                FROM all_readings ar
+                ORDER BY ar.meter_id, ar.day, ar.src ASC, ar.ts ASC
+            ),
             daily AS (
                 SELECT DISTINCT ON (ar.meter_id, ar.day)
                     ms.meter_id, ms.meter_code, ms.meter_name, ms.room_name, ms.building_name, ms.zone_name,
                     ms.max_kwh,
                     ar.day,
                     ar.kwh,
+                    df.first_kwh,
                     ar.ts AS received_at
                 FROM all_readings ar
                 JOIN meter_scope ms ON ms.meter_id = ar.meter_id
+                LEFT JOIN daily_first df ON df.meter_id = ar.meter_id AND df.day = ar.day
                 ORDER BY ar.meter_id, ar.day, ar.src ASC, ar.ts DESC
+            ),
+            prev_before_start AS (
+                SELECT ms.meter_id, prev.kwh AS prev_kwh
+                FROM meter_scope ms
+                LEFT JOIN LATERAL (
+                    SELECT kwh FROM (
+                        (SELECT r.import_kwhr AS kwh, r.received_at AS ts, 1 AS src
+                         FROM meter_data_realtime r
+                         LEFT JOIN realtime_meter_map rmm
+                           ON rmm.realtime_site_id = r.site_id
+                          AND rmm.realtime_address_id = r.address_id
+                          AND rmm.is_active = true
+                          AND (rmm.channel IS NULL OR rmm.channel = r.channel)
+                         WHERE (rmm.meter_id = ms.meter_id
+                                OR (rmm.id IS NULL AND (ms.site_el::text = r.channel OR (ms.site_el::text = r.site_id::text AND ms.address::text = r.address_id::text))))
+                           AND r.received_at >= (${startTsExpr} - interval '2 days')
+                           AND r.received_at < ${startTsExpr}
+                           AND r.import_kwhr > 0
+                         ORDER BY r.received_at DESC
+                         LIMIT 1)
+                        UNION ALL
+                        (SELECT d.energy_kwh AS kwh, d.date_keep AS ts, 2 AS src
+                         FROM actual_meter_data d
+                         WHERE d.meter_id = ms.meter_id
+                           AND d.date_keep < ${startTsExpr}
+                           AND d.energy_kwh > 0
+                         ORDER BY d.date_keep DESC
+                         LIMIT 1)
+                        UNION ALL
+                        (SELECT dd.total_kwh AS kwh,
+                                (dd.date_keep::timestamp + interval '23 hours 59 minutes 59 seconds') AT TIME ZONE 'Asia/Bangkok' AS ts,
+                                3 AS src
+                         FROM actual_meter_data_daily dd
+                         WHERE dd.meter_id = ms.meter_id
+                           AND dd.date_keep < ${startDateExpr}
+                           AND dd.total_kwh > 0
+                         ORDER BY dd.date_keep DESC
+                         LIMIT 1)
+                    ) p
+                    ORDER BY ts DESC, src ASC
+                    LIMIT 1
+                ) prev ON true
             ),
             daily_delta AS (
                 SELECT d.*,
-                    LAG(kwh) OVER (PARTITION BY meter_id ORDER BY day) AS prev_kwh
+                    COALESCE(
+                        LAG(d.kwh) OVER (PARTITION BY d.meter_id ORDER BY d.day),
+                        pbs.prev_kwh,
+                        d.first_kwh
+                    ) AS prev_kwh
                 FROM daily d
+                LEFT JOIN prev_before_start pbs ON pbs.meter_id = d.meter_id
             )
             SELECT
                 meter_id, meter_code, meter_name, building_name, zone_name, room_name,
