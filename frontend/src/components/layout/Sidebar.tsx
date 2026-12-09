@@ -51,7 +51,7 @@ const navGroups: NavGroup[] = [
         titleTh: 'การตรวจสอบระบบ',
         icon: Radio,
         items: [
-            { labelEn: 'Meter Dashboard', labelTh: 'แดชบอร์ดมิเตอร์', path: '/monitoring/realtime', icon: Activity, permissionKey: 'monitoring' },
+            { labelEn: 'Sensors Dashboard', labelTh: 'แดชบอร์ดเซ็นเซอร์', path: '/monitoring/realtime', icon: Activity, permissionKey: 'monitoring' },
             { labelEn: 'Layout Diagram', labelTh: 'แผนผังระบบไฟฟ้า', path: '/monitoring/layout', icon: Network, permissionKey: 'monitoring' },
             // { labelEn: 'Demand Peak Forecast', labelTh: 'คาดการณ์ดีมานด์สูงสุด', path: '/monitoring/demand-peak', icon: Zap, permissionKey: 'monitoring' },
         ],
