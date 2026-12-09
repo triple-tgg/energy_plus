@@ -784,6 +784,9 @@ const RealtimePage: React.FC = () => {
 
     // Track previous timestamps for flash detection
     const previousTimestamps = useRef<Record<string, string>>({});
+    const latestReqSeqRef = useRef(0);
+    const chartReqSeqRef = useRef(0);
+    const alertsReqSeqRef = useRef(0);
 
     // Load sites, buildings & zones once on mount
     useEffect(() => {
@@ -833,12 +836,12 @@ const RealtimePage: React.FC = () => {
         }));
     }, [allBuildings, selectedSiteId, language]);
 
-    // Floor options extracted from meters & filtered by building
+    // Floor options extracted from meters & filtered by site/building
     const floorOptions = React.useMemo(() => {
         const floors = new Set<string>();
         meters.forEach(m => {
             if (m.floor !== null && m.floor !== undefined && String(m.floor).trim() !== '') {
-                if (!selectedBuildingId || m.building_id === selectedBuildingId) {
+                if ((!selectedSiteId || m.site_id === selectedSiteId) && (!selectedBuildingId || m.building_id === selectedBuildingId)) {
                     floors.add(String(m.floor));
                 }
             }
@@ -849,7 +852,7 @@ const RealtimePage: React.FC = () => {
             if (!isNaN(na) && !isNaN(nb)) return na - nb;
             return a.localeCompare(b);
         });
-    }, [meters, selectedBuildingId]);
+    }, [meters, selectedSiteId, selectedBuildingId]);
 
     // Zone options filtered by selected building
     const zoneOptions = React.useMemo(() => {
@@ -862,6 +865,7 @@ const RealtimePage: React.FC = () => {
 
     // Persisted alarms: same source used by Alarm Report, so alerts survive refreshes.
     const fetchAlerts = useCallback(async () => {
+        const reqSeq = ++alertsReqSeqRef.current;
         try {
             const res = await realtimeApi.getAlerts({
                 siteId: selectedSiteId,
@@ -869,6 +873,7 @@ const RealtimePage: React.FC = () => {
                 floor: selectedFloor,
                 zoneId: selectedZoneId,
             });
+            if (reqSeq !== alertsReqSeqRef.current) return;
             const rows = res.data?.data || [];
             setAlerts(rows.map((row: any) => ({
                 id: String(row.id),
@@ -883,6 +888,7 @@ const RealtimePage: React.FC = () => {
 
     // Fetch latest meter data
     const fetchLatestData = useCallback(async (isInitial = false) => {
+        const reqSeq = ++latestReqSeqRef.current;
         // Only show "syncing" on initial load to prevent flickering every 5s
         if (isInitial) setDbSyncStatus('syncing');
         try {
@@ -892,6 +898,7 @@ const RealtimePage: React.FC = () => {
                 floor: selectedFloor,
                 zoneId: selectedZoneId,
             });
+            if (reqSeq !== latestReqSeqRef.current) return;
 
             if (res.data?.success && Array.isArray(res.data.data)) {
                 const processedMeters: RealtimeMeterData[] = res.data.data.map((m: any) => ({
@@ -952,6 +959,7 @@ const RealtimePage: React.FC = () => {
 
     // Fetch chart history data
     const fetchChartHistory = useCallback(async () => {
+        const reqSeq = ++chartReqSeqRef.current;
         try {
             const res = await realtimeApi.getHistory({
                 minutes: 60,
@@ -960,6 +968,7 @@ const RealtimePage: React.FC = () => {
                 floor: selectedFloor,
                 zoneId: selectedZoneId,
             });
+            if (reqSeq !== chartReqSeqRef.current) return;
 
             if (res.data?.success && Array.isArray(res.data.data)) {
                 const rows = res.data.data;
@@ -1049,6 +1058,17 @@ const RealtimePage: React.FC = () => {
         };
     }, [fetchLatestData, fetchChartHistory, fetchAlerts]);
 
+    // Apply selected filters client-side immediately so UI updates without waiting for next poll
+    const filteredMeters = React.useMemo(() => {
+        return meters.filter(m => {
+            if (selectedSiteId && m.site_id !== selectedSiteId) return false;
+            if (selectedBuildingId && m.building_id !== selectedBuildingId) return false;
+            if (selectedFloor && String(m.floor ?? '') !== selectedFloor) return false;
+            if (selectedZoneId && m.zone_id !== selectedZoneId) return false;
+            return true;
+        });
+    }, [meters, selectedSiteId, selectedBuildingId, selectedFloor, selectedZoneId]);
+
     // Summary calculations
     const isDbRealtimeMeter = (m: RealtimeMeterData): boolean => {
         const sub = String(m.sub_type_name || '').trim().toUpperCase();
@@ -1056,23 +1076,23 @@ const RealtimePage: React.FC = () => {
         return sub === 'DB' || sub.startsWith('DB ') || sub.startsWith('DB-')
             || typ === 'DB' || typ.startsWith('DB ') || typ.startsWith('DB-');
     };
-    const totalMeters = meters.length;
-    const onlineMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'online');
-    const zeroMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'zero');
-    const noSignalMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'offline');
-    const inactiveMeters = meters.filter(m => getMeterRealtimeStatus(m, now) === 'inactive');
+    const totalMeters = filteredMeters.length;
+    const onlineMeters = filteredMeters.filter(m => getMeterRealtimeStatus(m, now) === 'online');
+    const zeroMeters = filteredMeters.filter(m => getMeterRealtimeStatus(m, now) === 'zero');
+    const noSignalMeters = filteredMeters.filter(m => getMeterRealtimeStatus(m, now) === 'offline');
+    const inactiveMeters = filteredMeters.filter(m => getMeterRealtimeStatus(m, now) === 'inactive');
     const allReadingsStale = totalMeters > 0 && onlineMeters.length === 0 && zeroMeters.length === 0;
-    const latestSummaryAt = meters.reduce((latest, meter) => {
+    const latestSummaryAt = filteredMeters.reduce((latest, meter) => {
         const time = meter.actual_date_keep ? new Date(meter.actual_date_keep).getTime() : 0;
         return Number.isFinite(time) ? Math.max(latest, time) : latest;
     }, 0);
 
-    const dbMeters = meters.filter(isDbRealtimeMeter);
+    const dbMeters = filteredMeters.filter(isDbRealtimeMeter);
     const dbPower = onlineMeters.filter(isDbRealtimeMeter).reduce((sum, m) => sum + (m.kw_3ph || 0), 0);
     const dbEnergy = dbMeters.reduce((sum, m) => sum + (m.import_kwhr || 0), 0);
 
     const totalPower = onlineMeters.filter(m => !isDbRealtimeMeter(m)).reduce((sum, m) => sum + (m.kw_3ph || 0), 0);
-    const totalEnergy = meters.filter(m => !isDbRealtimeMeter(m)).reduce((sum, m) => sum + (m.import_kwhr || 0), 0);
+    const totalEnergy = filteredMeters.filter(m => !isDbRealtimeMeter(m)).reduce((sum, m) => sum + (m.import_kwhr || 0), 0);
 
     // Calculate Average Power Factor across online meters with valid readings
     const pfMeters = onlineMeters.map(m => {
@@ -1085,7 +1105,7 @@ const RealtimePage: React.FC = () => {
 
     // Filter meters for diagnostics table based on tableStatusFilter & tableSearchQuery
     const displayedTableMeters = React.useMemo(() => {
-        return meters.filter(m => {
+        return filteredMeters.filter(m => {
             if (tableStatusFilter !== 'all') {
                 const st = getMeterRealtimeStatus(m, now);
                 if (st !== tableStatusFilter) return false;
@@ -1101,7 +1121,7 @@ const RealtimePage: React.FC = () => {
             }
             return true;
         });
-    }, [meters, tableStatusFilter, tableSearchQuery, now]);
+    }, [filteredMeters, tableStatusFilter, tableSearchQuery, now]);
 
     // Get active series names for current selected chart metric (e.g. 3-phase lines or single phase lines)
     const activeChartSeries = React.useMemo(() => {
