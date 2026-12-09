@@ -149,44 +149,47 @@ const startServer = async () => {
     }
 
     // Ensure meter table has all columns that services expect.
-    // Safe to run every startup – ADD COLUMN IF NOT EXISTS is a no-op when the column already exists.
+    // Safe to run every startup – use a 2s lock_timeout so ALTER TABLE never queues behind active queries and blocks traffic.
+    const schemaClient = await pool.connect().catch(() => null);
+    if (schemaClient) {
     try {
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS phase VARCHAR(50)`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ALTER COLUMN phase TYPE VARCHAR(50) USING phase::varchar`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS circuit VARCHAR(100)`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS floor VARCHAR(50)`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ALTER COLUMN floor TYPE VARCHAR(50) USING floor::varchar`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS meter_group VARCHAR(100)`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS max_kwh DECIMAL(18,2)`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS subaddress INTEGER`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS converter VARCHAR(100)`);
+        await schemaClient.query(`SET lock_timeout = '2000'`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS phase VARCHAR(50)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ALTER COLUMN phase TYPE VARCHAR(50) USING phase::varchar`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS circuit VARCHAR(100)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS floor VARCHAR(50)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ALTER COLUMN floor TYPE VARCHAR(50) USING floor::varchar`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS meter_group VARCHAR(100)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS max_kwh DECIMAL(18,2)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS subaddress INTEGER`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS converter VARCHAR(100)`);
         // Import template v2 columns: Multiply, Meter ID, IP Converter; datatype suffix of (Site EL)
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS multiply DECIMAL(12,4) DEFAULT 1`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS external_meter_id VARCHAR(50)`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS ip_converter VARCHAR(255)`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS redis_datatype VARCHAR(30)`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS lease_number VARCHAR(100)`);
-        await pool.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS vr_number VARCHAR(150)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS multiply DECIMAL(12,4) DEFAULT 1`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS external_meter_id VARCHAR(50)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS ip_converter VARCHAR(255)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS redis_datatype VARCHAR(30)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS lease_number VARCHAR(100)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS meter ADD COLUMN IF NOT EXISTS vr_number VARCHAR(150)`);
 
-        await pool.query(`ALTER TABLE IF EXISTS sites ADD COLUMN IF NOT EXISTS site_name_th VARCHAR(200)`);
-        await pool.query(`ALTER TABLE IF EXISTS sites ADD COLUMN IF NOT EXISTS site_name_en VARCHAR(200)`);
-        await pool.query(`ALTER TABLE IF EXISTS buildings ADD COLUMN IF NOT EXISTS building_name_th VARCHAR(200)`);
-        await pool.query(`ALTER TABLE IF EXISTS buildings ADD COLUMN IF NOT EXISTS building_name_en VARCHAR(200)`);
-        await pool.query(`ALTER TABLE IF EXISTS buildings ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS sites ADD COLUMN IF NOT EXISTS site_name_th VARCHAR(200)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS sites ADD COLUMN IF NOT EXISTS site_name_en VARCHAR(200)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS buildings ADD COLUMN IF NOT EXISTS building_name_th VARCHAR(200)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS buildings ADD COLUMN IF NOT EXISTS building_name_en VARCHAR(200)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS buildings ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true`);
 
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS job_name VARCHAR(100) NOT NULL DEFAULT 'job'`);
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'success'`);
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS rows_read INTEGER DEFAULT 0`);
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS rows_written INTEGER DEFAULT 0`);
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS rows_skipped INTEGER DEFAULT 0`);
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS bucket_start TIMESTAMPTZ`);
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS bucket_end TIMESTAMPTZ`);
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS error_message TEXT`);
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ DEFAULT NOW()`);
-        await pool.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS job_name VARCHAR(100) NOT NULL DEFAULT 'job'`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'success'`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS rows_read INTEGER DEFAULT 0`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS rows_written INTEGER DEFAULT 0`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS rows_skipped INTEGER DEFAULT 0`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS bucket_start TIMESTAMPTZ`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS bucket_end TIMESTAMPTZ`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS error_message TEXT`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ DEFAULT NOW()`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS aggregation_job_runs ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ`);
 
         // Layouts & Layout points schema resiliency
-        await pool.query(`
+        await schemaClient.query(`
             CREATE TABLE IF NOT EXISTS layouts (
                 id SERIAL PRIMARY KEY,
                 name VARCHAR(255) NOT NULL,
@@ -200,11 +203,11 @@ const startServer = async () => {
                 updated_at TIMESTAMPTZ DEFAULT NOW()
             )
         `);
-        await pool.query(`ALTER TABLE IF EXISTS layouts ADD COLUMN IF NOT EXISTS site_id INTEGER REFERENCES sites(site_id) ON DELETE SET NULL`);
-        await pool.query(`ALTER TABLE IF EXISTS layouts ADD COLUMN IF NOT EXISTS building_id INTEGER REFERENCES buildings(building_id) ON DELETE SET NULL`);
-        await pool.query(`ALTER TABLE IF EXISTS layouts ADD COLUMN IF NOT EXISTS floor VARCHAR(50)`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS layouts ADD COLUMN IF NOT EXISTS site_id INTEGER REFERENCES sites(site_id) ON DELETE SET NULL`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS layouts ADD COLUMN IF NOT EXISTS building_id INTEGER REFERENCES buildings(building_id) ON DELETE SET NULL`);
+        await schemaClient.query(`ALTER TABLE IF EXISTS layouts ADD COLUMN IF NOT EXISTS floor VARCHAR(50)`);
 
-        await pool.query(`
+        await schemaClient.query(`
             CREATE TABLE IF NOT EXISTS layout_points (
                 id SERIAL PRIMARY KEY,
                 layout_id INTEGER REFERENCES layouts(id) ON DELETE CASCADE,
@@ -220,6 +223,10 @@ const startServer = async () => {
         `);
     } catch (e: any) {
         console.warn('⚠️  Schema patch (meter columns) skipped:', e.message);
+    } finally {
+        await schemaClient.query(`RESET lock_timeout`).catch(() => {});
+        schemaClient.release();
+    }
     }
 
     await ensureMeterMasterData();

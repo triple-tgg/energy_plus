@@ -836,8 +836,14 @@ export class DashboardService {
                 meter_id, meter_code, meter_name, building_name, zone_name, room_name,
                 to_char(day, 'YYYY-MM-DD') AS date, received_at,
                 kwh,
-                COALESCE(${rolloverSql('kwh', 'prev_kwh', 'max_kwh')}, 0) AS consumption,
-                COALESCE(kwh < prev_kwh, false) AS is_rollover,
+                CASE
+                    WHEN kwh IS NULL THEN 0
+                    WHEN prev_kwh IS NULL THEN kwh
+                    WHEN kwh >= prev_kwh THEN kwh - prev_kwh
+                    WHEN COALESCE(max_kwh, 0) > 0 AND prev_kwh >= max_kwh * 0.8 THEN GREATEST(max_kwh + (kwh - prev_kwh), 0)
+                    ELSE 0
+                END AS consumption,
+                COALESCE(kwh < prev_kwh AND COALESCE(max_kwh, 0) > 0 AND prev_kwh >= max_kwh * 0.8, false) AS is_rollover,
                 COUNT(*) OVER() AS total_count
             FROM daily_delta
             ORDER BY meter_code, day
