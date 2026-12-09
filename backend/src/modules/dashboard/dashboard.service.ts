@@ -810,90 +810,82 @@ export class DashboardService {
                 LEFT JOIN zones z ON z.zone_id = m.zone_id
                 WHERE ${filters.join(' AND ')}
             ),
-            all_readings AS (
+            rt_mapped AS (
                 SELECT
-                    ms.meter_id,
+                    COALESCE(rmm.meter_id, fm.meter_id) AS meter_id,
                     (r.received_at AT TIME ZONE 'Asia/Bangkok')::date AS day,
                     r.received_at AS ts,
-                    r.import_kwhr AS kwh,
-                    1 AS src
+                    r.import_kwhr AS kwh
                 FROM meter_data_realtime r
                 LEFT JOIN realtime_meter_map rmm
                   ON rmm.realtime_site_id = r.site_id
                  AND rmm.realtime_address_id = r.address_id
                  AND rmm.is_active = true
                  AND (rmm.channel IS NULL OR rmm.channel = r.channel)
-                JOIN meter_scope ms
-                  ON ms.meter_id = rmm.meter_id
-                  OR (rmm.id IS NULL AND (ms.site_el::text = r.channel OR (ms.site_el::text = r.site_id::text AND ms.address::text = r.address_id::text)))
+                LEFT JOIN meter fm
+                  ON (fm.site_el::text = r.channel OR (fm.site_el::text = r.site_id::text AND fm.address::text = r.address_id::text))
+                 AND rmm.id IS NULL
                 WHERE ${rtDateFilters.join(' AND ')}
                   AND r.import_kwhr > 0
+                  AND COALESCE(rmm.meter_id, fm.meter_id) IN (SELECT meter_id FROM meter_scope)
+            ),
+            all_daily AS (
+                SELECT
+                    meter_id,
+                    day,
+                    (ARRAY_AGG(kwh ORDER BY ts DESC))[1] AS last_kwh,
+                    (ARRAY_AGG(kwh ORDER BY ts ASC))[1] AS first_kwh,
+                    MAX(ts) AS ts,
+                    1 AS src
+                FROM rt_mapped
+                GROUP BY meter_id, day
 
                 UNION ALL
 
                 SELECT
                     d.meter_id,
                     (d.date_keep AT TIME ZONE 'Asia/Bangkok')::date AS day,
-                    d.date_keep AS ts,
-                    d.energy_kwh AS kwh,
+                    (ARRAY_AGG(d.energy_kwh ORDER BY d.date_keep DESC))[1] AS last_kwh,
+                    (ARRAY_AGG(d.energy_kwh ORDER BY d.date_keep ASC))[1] AS first_kwh,
+                    MAX(d.date_keep) AS ts,
                     2 AS src
                 FROM actual_meter_data d
                 JOIN meter_scope ms ON ms.meter_id = d.meter_id
                 WHERE ${actualDateFilters.join(' AND ')}
                   AND d.energy_kwh > 0
+                GROUP BY d.meter_id, (d.date_keep AT TIME ZONE 'Asia/Bangkok')::date
 
                 UNION ALL
 
                 SELECT
                     dd.meter_id,
                     dd.date_keep AS day,
+                    dd.total_kwh AS last_kwh,
+                    dd.total_kwh AS first_kwh,
                     (dd.date_keep::timestamp + interval '23 hours 59 minutes 59 seconds') AT TIME ZONE 'Asia/Bangkok' AS ts,
-                    dd.total_kwh AS kwh,
                     3 AS src
                 FROM actual_meter_data_daily dd
                 JOIN meter_scope ms ON ms.meter_id = dd.meter_id
                 WHERE ${dailyDateFilters.join(' AND ')}
                   AND dd.total_kwh > 0
             ),
-            daily_first AS (
-                SELECT DISTINCT ON (ar.meter_id, ar.day)
-                    ar.meter_id, ar.day, ar.kwh AS first_kwh
-                FROM all_readings ar
-                ORDER BY ar.meter_id, ar.day, ar.src ASC, ar.ts ASC
-            ),
             daily AS (
-                SELECT DISTINCT ON (ar.meter_id, ar.day)
+                SELECT DISTINCT ON (ad.meter_id, ad.day)
                     ms.meter_id, ms.meter_code, ms.meter_name, ms.room_name, ms.building_name, ms.zone_name,
                     ms.max_kwh,
-                    ar.day,
-                    ar.kwh,
-                    df.first_kwh,
-                    ar.ts AS received_at
-                FROM all_readings ar
-                JOIN meter_scope ms ON ms.meter_id = ar.meter_id
-                LEFT JOIN daily_first df ON df.meter_id = ar.meter_id AND df.day = ar.day
-                ORDER BY ar.meter_id, ar.day, ar.src ASC, ar.ts DESC
+                    ad.day,
+                    ad.last_kwh AS kwh,
+                    ad.first_kwh,
+                    ad.ts AS received_at
+                FROM all_daily ad
+                JOIN meter_scope ms ON ms.meter_id = ad.meter_id
+                ORDER BY ad.meter_id, ad.day, ad.src ASC
             ),
             prev_before_start AS (
                 SELECT ms.meter_id, prev.kwh AS prev_kwh
                 FROM meter_scope ms
                 LEFT JOIN LATERAL (
                     SELECT kwh FROM (
-                        (SELECT r.import_kwhr AS kwh, r.received_at AS ts, 1 AS src
-                         FROM meter_data_realtime r
-                         LEFT JOIN realtime_meter_map rmm
-                           ON rmm.realtime_site_id = r.site_id
-                          AND rmm.realtime_address_id = r.address_id
-                          AND rmm.is_active = true
-                          AND (rmm.channel IS NULL OR rmm.channel = r.channel)
-                         WHERE (rmm.meter_id = ms.meter_id
-                                OR (rmm.id IS NULL AND (ms.site_el::text = r.channel OR (ms.site_el::text = r.site_id::text AND ms.address::text = r.address_id::text))))
-                           AND r.received_at >= (${startTsExpr} - interval '2 days')
-                           AND r.received_at < ${startTsExpr}
-                           AND r.import_kwhr > 0
-                         ORDER BY r.received_at DESC
-                         LIMIT 1)
-                        UNION ALL
                         (SELECT d.energy_kwh AS kwh, d.date_keep AS ts, 2 AS src
                          FROM actual_meter_data d
                          WHERE d.meter_id = ms.meter_id
