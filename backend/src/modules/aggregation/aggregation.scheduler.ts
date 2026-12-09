@@ -94,11 +94,10 @@ export class AggregationScheduler {
                 console.error('❌ Aggregation scheduler tick failed:', error.message);
             });
         }, 60 * 1000);
-        try {
-            await this.tick();
-        } catch (error: any) {
+        // Run initial tick in the background so it never blocks HTTP server startup / healthcheck
+        this.tick().catch((error: any) => {
             console.error('❌ Initial aggregation scheduler tick failed:', error.message);
-        }
+        });
 
         console.log('📊 Aggregation jobs started', {
             realtimeSummary: aggregationConfig.realtimeEnabled,

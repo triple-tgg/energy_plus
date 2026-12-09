@@ -120,8 +120,22 @@ app.get(/^(?!\/api).*/, (req, res) => {
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-// Start server with Redis connection
+// Start server immediately so healthchecks pass, then initialize schema, Redis, and background jobs
 const startServer = async () => {
+    let meterSubscriptionSyncTimer: NodeJS.Timeout | null = null;
+
+    const server = app.listen(PORT, () => {
+        console.log(`\n🚀 MSoft Energy Monitoring API Server running on port ${PORT}`);
+        console.log(`📡 API Base URL: http://localhost:${PORT}${API_PREFIX}`);
+        console.log(`📖 Swagger API Docs: http://localhost:${PORT}${API_PREFIX}/docs`);
+        console.log(`📊 Report API Spec & Docs: http://localhost:${PORT}${API_PREFIX}/reports/docs`);
+        console.log(`📄 Report OpenAPI JSON: http://localhost:${PORT}${API_PREFIX}/reports/openapi.json`);
+        console.log(`💚 Health check: http://localhost:${PORT}${API_PREFIX}/health`);
+        console.log(`📡 Redis Pub/Sub: http://localhost:${PORT}${API_PREFIX}/redis/channels\n`);
+    });
+
+    // Run schema checks, Redis, Aggregation Scheduler, and Alert Engine in the background
+    void (async () => {
     // Check if database schema needs initialization (fresh deployment)
     try {
         const tableCheck = await pool.query("SELECT to_regclass('public.app_user') as has_app_user");
@@ -215,57 +229,47 @@ const startServer = async () => {
     } catch (e: any) {
         console.warn('⚠️  Realtime ingest schema patch skipped:', e.message);
     }
-    let meterSubscriptionSyncTimer: NodeJS.Timeout | null = null;
 
     if (REDIS_ENABLED) {
-        try {
-            await connectRedis();
-            console.log('📡 Redis Pub/Sub ready');
-
-            // Auto-subscribe to channels from Meter table
-            await autoSubscribeFromMeterTable();
-            const syncIntervalMs = parseInt(process.env.REDIS_SUBSCRIPTION_SYNC_MS || '30000', 10);
-            meterSubscriptionSyncTimer = setInterval(() => {
-                syncMeterSubscriptions().catch((error: any) => {
-                    console.error('❌ Periodic Redis subscription sync failed:', error.message);
-                });
-            }, syncIntervalMs);
-            meterSubscriptionSyncTimer.unref();
-
-            // Auto-discovery of new channels (stats only; no data stored until linked to a meter)
             try {
-                await startChannelDiscovery();
-            } catch (error: any) {
-                console.warn('⚠️  Redis channel discovery failed to start:', error.message);
+                await connectRedis();
+                console.log('📡 Redis Pub/Sub ready');
+
+                // Auto-subscribe to channels from Meter table
+                await autoSubscribeFromMeterTable();
+                const syncIntervalMs = parseInt(process.env.REDIS_SUBSCRIPTION_SYNC_MS || '30000', 10);
+                meterSubscriptionSyncTimer = setInterval(() => {
+                    syncMeterSubscriptions().catch((error: any) => {
+                        console.error('❌ Periodic Redis subscription sync failed:', error.message);
+                    });
+                }, syncIntervalMs);
+                meterSubscriptionSyncTimer.unref();
+
+                // Auto-discovery of new channels (stats only; no data stored until linked to a meter)
+                try {
+                    await startChannelDiscovery();
+                } catch (error: any) {
+                    console.warn('⚠️  Redis channel discovery failed to start:', error.message);
+                }
+            } catch (error) {
+                console.warn('⚠️  Redis connection failed, server will start without Redis');
             }
-        } catch (error) {
-            console.warn('⚠️  Redis connection failed, server will start without Redis');
+        } else {
+            console.log('⏸️  Redis is DISABLED (REDIS_ENABLED=false)');
         }
-    } else {
-        console.log('⏸️  Redis is DISABLED (REDIS_ENABLED=false)');
-    }
 
-    try {
-        await aggregationScheduler.start();
-    } catch (error: any) {
-        console.warn('⚠️  Aggregation scheduler failed to start:', error.message);
-    }
+        try {
+            await aggregationScheduler.start();
+        } catch (error: any) {
+            console.warn('⚠️  Aggregation scheduler failed to start:', error.message);
+        }
 
-    try {
-        alertEngine.start();
-    } catch (error: any) {
-        console.warn('⚠️  Alert Engine failed to start:', error.message);
-    }
-
-    const server = app.listen(PORT, () => {
-        console.log(`\n🚀 MSoft Energy Monitoring API Server running on port ${PORT}`);
-        console.log(`📡 API Base URL: http://localhost:${PORT}${API_PREFIX}`);
-        console.log(`📖 Swagger API Docs: http://localhost:${PORT}${API_PREFIX}/docs`);
-        console.log(`📊 Report API Spec & Docs: http://localhost:${PORT}${API_PREFIX}/reports/docs`);
-        console.log(`📄 Report OpenAPI JSON: http://localhost:${PORT}${API_PREFIX}/reports/openapi.json`);
-        console.log(`💚 Health check: http://localhost:${PORT}${API_PREFIX}/health`);
-        console.log(`📡 Redis Pub/Sub: http://localhost:${PORT}${API_PREFIX}/redis/channels\n`);
-    });
+        try {
+            alertEngine.start();
+        } catch (error: any) {
+            console.warn('⚠️  Alert Engine failed to start:', error.message);
+        }
+    })();
 
     // Graceful shutdown
     const shutdown = async () => {
