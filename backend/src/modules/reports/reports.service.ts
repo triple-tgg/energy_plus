@@ -200,54 +200,115 @@ export class ReportsService {
         const { page, limit, offset } = parsePagination(queryParams);
         const { siteId, buildingId, zoneId, meterTypeId, meterId, startDate, endDate, search } = queryParams;
         const params: any[] = [];
-        const filters: string[] = ['m.is_active IS DISTINCT FROM false'];
+        const meterFilters: string[] = ['m.is_active IS DISTINCT FROM false'];
 
         const siteIds = parseSiteIds(siteId);
-        if (siteIds) { params.push(siteIds); filters.push(`m.site_id = ANY($${params.length}::int[])`); }
-        if (buildingId) { params.push(parseInt(buildingId)); filters.push(`m.building_id = $${params.length}`); }
-        if (zoneId) { params.push(parseInt(zoneId)); filters.push(`m.zone_id = $${params.length}`); }
-        if (meterTypeId) { params.push(parseInt(meterTypeId)); filters.push(`m.meter_type_id = $${params.length}`); }
-        if (meterId) { params.push(parseInt(meterId)); filters.push(`m.meter_id = $${params.length}`); }
+        if (siteIds) { params.push(siteIds); meterFilters.push(`m.site_id = ANY($${params.length}::int[])`); }
+        if (buildingId) { params.push(parseInt(buildingId)); meterFilters.push(`m.building_id = $${params.length}`); }
+        if (zoneId) { params.push(parseInt(zoneId)); meterFilters.push(`m.zone_id = $${params.length}`); }
+        if (meterTypeId) { params.push(parseInt(meterTypeId)); meterFilters.push(`m.meter_type_id = $${params.length}`); }
+        if (meterId) { params.push(parseInt(meterId)); meterFilters.push(`m.meter_id = $${params.length}`); }
         if (search) {
             params.push(`%${String(search).trim()}%`);
-            filters.push(`(m.meter_code ILIKE $${params.length} OR m.meter_name ILIKE $${params.length})`);
+            meterFilters.push(`(m.meter_code ILIKE $${params.length} OR m.meter_name ILIKE $${params.length})`);
         }
         params.push(startDate || new Date().toISOString().slice(0, 10));
         const startParam = params.length;
         params.push(endDate || startDate || new Date().toISOString().slice(0, 10));
         const endParam = params.length;
 
-        filters.push(`d.date_keep >= ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')`);
-        filters.push(`d.date_keep < (($${endParam}::date + 1)::timestamp AT TIME ZONE 'Asia/Bangkok')`);
-
         const dataParams = [...params, limit, offset];
         const result = await query(
-            `SELECT
-                to_char(d.date_keep AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM-DD HH24:MI') AS timestamp,
-                to_char((d.date_keep AT TIME ZONE 'Asia/Bangkok')::date, 'YYYY-MM-DD') AS date,
-                m.meter_id, m.meter_code, m.meter_name,
-                ROUND(COALESCE(d.energy_kwh, 0)::numeric, 3) AS kwh,
-                ROUND(COALESCE(d.energy_kw, 0)::numeric, 2) AS kw,
-                ROUND(COALESCE(d.energy_kva, 0)::numeric, 2) AS kva,
-                ROUND(COALESCE(d.energy_kvar, 0)::numeric, 2) AS kvar,
-                ROUND(COALESCE(d.energy_frequency, 0)::numeric, 2) AS frequency,
-                ROUND(COALESCE(d.energy_pf1, 0)::numeric, 3) AS pwl1,
-                ROUND(COALESCE(d.energy_pf2, 0)::numeric, 3) AS pwl2,
-                ROUND(COALESCE(d.energy_pf3, 0)::numeric, 3) AS pwl3,
-                ROUND(COALESCE(d.energy_volt_p1, 0)::numeric, 1) AS volt_p1,
-                ROUND(COALESCE(d.energy_volt_p2, 0)::numeric, 1) AS volt_p2,
-                ROUND(COALESCE(d.energy_volt_p3, 0)::numeric, 1) AS volt_p3,
-                ROUND(COALESCE(d.energy_volt_l1, 0)::numeric, 1) AS volt_l1,
-                ROUND(COALESCE(d.energy_volt_l2, 0)::numeric, 1) AS volt_l2,
-                ROUND(COALESCE(d.energy_volt_l3, 0)::numeric, 1) AS volt_l3,
-                ROUND(COALESCE(d.energy_amp1, 0)::numeric, 2) AS amp1,
-                ROUND(COALESCE(d.energy_amp2, 0)::numeric, 2) AS amp2,
-                ROUND(COALESCE(d.energy_amp3, 0)::numeric, 2) AS amp3,
+            `WITH meter_scope AS (
+                SELECT m.meter_id, m.meter_code, m.meter_name
+                FROM meter m
+                WHERE ${meterFilters.join(' AND ')}
+            ),
+            raw_window AS (
+                SELECT
+                    d.date_keep,
+                    ms.meter_id,
+                    ms.meter_code,
+                    ms.meter_name,
+                    d.energy_kwh,
+                    d.energy_kw,
+                    d.energy_kva,
+                    d.energy_kvar,
+                    d.energy_frequency,
+                    d.energy_pf1,
+                    d.energy_pf2,
+                    d.energy_pf3,
+                    d.energy_volt_p1,
+                    d.energy_volt_p2,
+                    d.energy_volt_p3,
+                    d.energy_volt_l1,
+                    d.energy_volt_l2,
+                    d.energy_volt_l3,
+                    d.energy_amp1,
+                    d.energy_amp2,
+                    d.energy_amp3,
+                    SUM(CASE WHEN COALESCE(d.energy_kwh, 0) > 0 THEN 1 ELSE 0 END)
+                        OVER (PARTITION BY ms.meter_id ORDER BY d.date_keep ASC) AS kwh_grp,
+                    SUM(CASE WHEN (
+                        COALESCE(d.energy_volt_p1, 0) > 0 OR COALESCE(d.energy_volt_p2, 0) > 0 OR COALESCE(d.energy_volt_p3, 0) > 0
+                        OR COALESCE(d.energy_frequency, 0) > 0 OR COALESCE(d.energy_kw, 0) <> 0 OR COALESCE(d.energy_kva, 0) > 0
+                    ) THEN 1 ELSE 0 END)
+                        OVER (PARTITION BY ms.meter_id ORDER BY d.date_keep ASC) AS elec_grp
+                FROM actual_meter_data d
+                JOIN meter_scope ms ON ms.meter_id = d.meter_id
+                WHERE d.date_keep >= (($${startParam}::date - 7)::timestamp AT TIME ZONE 'Asia/Bangkok')
+                  AND d.date_keep < (($${endParam}::date + 1)::timestamp AT TIME ZONE 'Asia/Bangkok')
+            ),
+            filled AS (
+                SELECT
+                    date_keep,
+                    meter_id,
+                    meter_code,
+                    meter_name,
+                    CASE WHEN kwh_grp > 0 THEN FIRST_VALUE(energy_kwh) OVER (PARTITION BY meter_id, kwh_grp ORDER BY date_keep ASC) ELSE energy_kwh END AS energy_kwh,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_kw) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_kw END AS energy_kw,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_kva) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_kva END AS energy_kva,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_kvar) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_kvar END AS energy_kvar,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_frequency) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_frequency END AS energy_frequency,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_pf1) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_pf1 END AS energy_pf1,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_pf2) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_pf2 END AS energy_pf2,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_pf3) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_pf3 END AS energy_pf3,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_volt_p1) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_volt_p1 END AS energy_volt_p1,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_volt_p2) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_volt_p2 END AS energy_volt_p2,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_volt_p3) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_volt_p3 END AS energy_volt_p3,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_volt_l1) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_volt_l1 END AS energy_volt_l1,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_volt_l2) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_volt_l2 END AS energy_volt_l2,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_volt_l3) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_volt_l3 END AS energy_volt_l3,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_amp1) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_amp1 END AS energy_amp1,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_amp2) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_amp2 END AS energy_amp2,
+                    CASE WHEN elec_grp > 0 THEN FIRST_VALUE(energy_amp3) OVER (PARTITION BY meter_id, elec_grp ORDER BY date_keep ASC) ELSE energy_amp3 END AS energy_amp3
+                FROM raw_window
+            )
+            SELECT
+                to_char(date_keep AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM-DD HH24:MI') AS timestamp,
+                to_char((date_keep AT TIME ZONE 'Asia/Bangkok')::date, 'YYYY-MM-DD') AS date,
+                meter_id, meter_code, meter_name,
+                ROUND(COALESCE(energy_kwh, 0)::numeric, 3) AS kwh,
+                ROUND(COALESCE(energy_kw, 0)::numeric, 2) AS kw,
+                ROUND(COALESCE(energy_kva, 0)::numeric, 2) AS kva,
+                ROUND(COALESCE(energy_kvar, 0)::numeric, 2) AS kvar,
+                ROUND(COALESCE(energy_frequency, 0)::numeric, 2) AS frequency,
+                ROUND(COALESCE(energy_pf1, 0)::numeric, 3) AS pwl1,
+                ROUND(COALESCE(energy_pf2, 0)::numeric, 3) AS pwl2,
+                ROUND(COALESCE(energy_pf3, 0)::numeric, 3) AS pwl3,
+                ROUND(COALESCE(energy_volt_p1, 0)::numeric, 1) AS volt_p1,
+                ROUND(COALESCE(energy_volt_p2, 0)::numeric, 1) AS volt_p2,
+                ROUND(COALESCE(energy_volt_p3, 0)::numeric, 1) AS volt_p3,
+                ROUND(COALESCE(energy_volt_l1, 0)::numeric, 1) AS volt_l1,
+                ROUND(COALESCE(energy_volt_l2, 0)::numeric, 1) AS volt_l2,
+                ROUND(COALESCE(energy_volt_l3, 0)::numeric, 1) AS volt_l3,
+                ROUND(COALESCE(energy_amp1, 0)::numeric, 2) AS amp1,
+                ROUND(COALESCE(energy_amp2, 0)::numeric, 2) AS amp2,
+                ROUND(COALESCE(energy_amp3, 0)::numeric, 2) AS amp3,
                 COUNT(*) OVER()::int AS full_count
-            FROM actual_meter_data d
-            JOIN meter m ON m.meter_id = d.meter_id
-            WHERE ${filters.join(' AND ')}
-            ORDER BY d.date_keep DESC, m.meter_code ASC
+            FROM filled
+            WHERE date_keep >= ($${startParam}::date::timestamp AT TIME ZONE 'Asia/Bangkok')
+            ORDER BY date_keep DESC, meter_code ASC
             LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
             dataParams
         );
